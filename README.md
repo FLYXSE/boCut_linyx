@@ -15,7 +15,7 @@
 Откройте **PowerShell** и выполните одну строку:
 
 ```powershell
-irm https://raw.githubusercontent.com/JAGUARWR/boCut_/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/JAGUARWR/boCut_/main/install.ps1 -OutFile "$env:TEMP\bocut-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\bocut-install.ps1"
 ```
 
 Установщик сам:
