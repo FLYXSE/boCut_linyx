@@ -1,0 +1,48 @@
+# Локальные секреты и пользовательские настройки
+.env
+config.local.json
+bot_last_settings.json
+presets_webcams.json
+hardware_probe.json
+youtube_cookies.txt
+yt_auth_profile/
+.bocut_install.json
+
+# Данные, кэши и временные файлы
+data/
+logs/
+temp/
+output/
+projects/
+models_cache/
+tools/
+bin/
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+*.mp4
+*.mkv
+*.wav
+*.db
+*.db-wal
+*.db-shm
+*.map
+*.tsbuildinfo
+nuitka-crash-report.xml
+
+# Артефакты сборок (Nuitka/PyInstaller) — в открытую публикацию не попадают
+build/vendor/
+build/dist/
+staged_app/
+desktop.build/
+desktop.dist/
+
+# Studio web: зависимости игнорируем, собранный dist РАЗРЕШЁН (установка без Node.js)
+studio/web/node_modules/
+
+# Личные баннеры (кроме демо-баннера и служебных файлов)
+assets/banners/*
+!assets/banners/demo_banner.png
+!assets/banners/.gitkeep
+!assets/banners/README.md
