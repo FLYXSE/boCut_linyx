@@ -15,8 +15,10 @@
 Откройте **PowerShell** и выполните одну строку:
 
 ```powershell
-irm https://raw.githubusercontent.com/JAGUARWR/boCut_/main/install.ps1 -OutFile "$env:TEMP\bocut-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\bocut-install.ps1"
+$u='https://raw.githubusercontent.com/JAGUARWR/boCut_/main/install.ps1'; $o="$env:TEMP\bocut-install.ps1"; for($i=0;$i -lt 5;$i++){ try{ irm $u -OutFile $o -TimeoutSec 90; if((Get-Item $o).Length -gt 0){break} }catch{ Start-Sleep 2 } }; powershell -NoProfile -ExecutionPolicy Bypass -File $o
 ```
+
+> Строка скачивает установщик с **5 повторами** (сеть/прокси порой обрываются) и запускает его. Если raw.githubusercontent недоступен, включите VPN/прокси и повторите.
 
 Установщик сам:
 1. поставит [`uv`](https://docs.astral.sh/uv/) и **Python 3.12**;
@@ -62,7 +64,7 @@ bocut uninstall  # аккуратное удаление (спросит, уда
 - **Экономная нарезка Twitch / YouTube VOD:** для длинных записей сначала скачивается только звук для поиска лучших моментов, видео — короткими фрагментами вокруг выбранных клипов.
 - **Локальный скоринг вирусности:** анализ речи, хуков, эмоций и динамики громкости без облачных сервисов.
 - **Telegram-бот:** отправьте ссылку боту, выберите режим и получите готовые ролики в чат.
-- **Автопостинг в Reels ** через [Zernio](https://zernio.com) (сейчас или по расписанию).
+- **Автопостинг в Reels** через [Zernio](https://zernio.com) (сейчас или по расписанию).
 
 ---
 
