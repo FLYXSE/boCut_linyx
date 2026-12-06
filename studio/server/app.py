@@ -572,12 +572,17 @@ def create_app(
                     break
 
         if target is None or not target.is_dir():
+            log.warning("open-folder: папка проекта %s не найдена (output_dir=%r)", project_id, raw_out)
             raise HTTPException(
                 status_code=404,
                 detail="Папка проекта не найдена на диске (возможно, была перемещена или удалена)",
             )
-        norm_path = runtime.open_folder_native(target)
-        log.info("Открыта папка проекта %s: %s", project_id, norm_path)
+        try:
+            norm_path = runtime.open_folder_native(target)
+        except Exception as exc:
+            log.exception("open-folder: ошибка открытия папки %s для %s", target, project_id)
+            raise HTTPException(status_code=500, detail=f"Не удалось открыть папку: {exc}")
+        log.info("open-folder: project_id=%s opened_path=%s", project_id, norm_path)
         return {"ok": True, "folder": norm_path, "opened_path": norm_path}
 
     @app.post("/api/clips/{clip_id}/reveal")
@@ -587,15 +592,23 @@ def create_app(
             raise HTTPException(status_code=404, detail="Клип не найден")
         raw_mp4 = str(clip.get("mp4_path") or "").strip()
         if not raw_mp4:
+            log.warning("reveal: у клипа %s пустой mp4_path", clip_id)
             raise HTTPException(status_code=404, detail="Файл клипа ещё не создан")
         mp4 = Path(raw_mp4)
         if not mp4.is_absolute():
             mp4 = runtime.user_data_dir() / mp4
         if not _is_within_roots(mp4, _allowed_open_roots()):
+            log.warning("reveal: запрещённый путь для clip_id=%s path=%s", clip_id, mp4)
             raise HTTPException(status_code=403, detail="Путь клипа вне разрешённых директорий")
         if not mp4.is_file():
+            log.warning("reveal: файл не найден clip_id=%s path=%s", clip_id, mp4)
             raise HTTPException(status_code=404, detail="Файл клипа не найден на диске")
-        norm_path = runtime.reveal_file_native(mp4)
+        try:
+            norm_path = runtime.reveal_file_native(mp4)
+        except Exception as exc:
+            log.exception("reveal: ошибка открытия %s для clip_id=%s", mp4, clip_id)
+            raise HTTPException(status_code=500, detail=f"Не удалось открыть файл в папке: {exc}")
+        log.info("reveal: clip_id=%s opened_path=%s", clip_id, norm_path)
         return {"ok": True, "path": norm_path, "opened_path": norm_path}
 
     @app.get("/api/error-report")

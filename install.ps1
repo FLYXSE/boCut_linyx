@@ -199,9 +199,9 @@ if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "pyproject.toml")) -a
     $localSource = $PSScriptRoot
 }
 
-if ($localSource -and ((Resolve-Path $localSource).Path -eq (Resolve-Path $InstallDir -ErrorAction SilentlyContinue).Path)) {
+if (-not $Update -and $localSource -and ((Resolve-Path $localSource).Path -eq (Resolve-Path $InstallDir -ErrorAction SilentlyContinue).Path)) {
     Write-Ok "Запуск из уже установленной папки — копирую не требуется"
-} elseif ($localSource) {
+} elseif (-not $Update -and $localSource) {
     Write-Ok "Локальный источник: $localSource"
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     $oldDist = Join-Path $InstallDir "studio\web\dist"
@@ -430,7 +430,7 @@ $marker = @{
     install_dir = $InstallDir
     data_dir    = $DataDir
     branch      = $Branch
-    version     = "1.1.4"
+    version     = "1.1.5"
 } | ConvertTo-Json
 [System.IO.File]::WriteAllText((Join-Path $InstallDir ".bocut_install.json"), $marker, $utf8NoBom)
 [System.IO.File]::WriteAllText((Join-Path $InstallDir ".bocut_data_dir"), $DataDir, $utf8NoBom)

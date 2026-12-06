@@ -619,14 +619,18 @@ export default function App() {
               try {
                 await api.revealClipFile(c.id);
               } catch (e) {
-                setErrorMsg(e instanceof Error ? e.message : String(e));
+                const msg = e instanceof Error ? e.message : String(e);
+                setErrorMsg(msg);
+                window.alert(msg);
               }
             }}
             onOpenProjectFolder={async (projectId) => {
               try {
                 await api.openProjectFolder(projectId);
               } catch (e) {
-                setErrorMsg(e instanceof Error ? e.message : String(e));
+                const msg = e instanceof Error ? e.message : String(e);
+                setErrorMsg(msg);
+                window.alert(msg);
               }
             }}
             onPublishClip={handlePublishClip}

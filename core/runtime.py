@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-APP_VERSION = "1.1.4"
+APP_VERSION = "1.1.5"
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -129,13 +129,19 @@ def cv2_video_capture_unicode(source: Path | str):
 
 
 def open_folder_native(folder: Path | str) -> str:
-    """Открывает существующую папку в Проводнике строго через os.startfile (без explorer /select)."""
+    """Открывает существующую папку в Проводнике строго через os.startfile (с fallback на explorer.exe)."""
     target = Path(folder).resolve(strict=False)
     if not target.is_dir():
         raise FileNotFoundError(f"Папка не найдена: {target}")
     norm_path = os.path.normpath(str(target))
     if sys.platform.startswith("win"):
-        os.startfile(norm_path)
+        try:
+            os.startfile(norm_path)
+        except OSError:
+            subprocess.Popen(
+                ["explorer.exe", norm_path],
+                **subprocess_hidden_kwargs(),
+            )
     else:
         subprocess.Popen(["xdg-open", norm_path])
     return norm_path
@@ -155,6 +161,10 @@ def reveal_file_native(file_path: Path | str) -> str:
 
             ole32 = ctypes.windll.ole32
             shell32 = ctypes.windll.shell32
+            ole32.CoInitialize.argtypes = [ctypes.c_void_p]
+            ole32.CoInitialize.restype = ctypes.c_long
+            ole32.CoUninitialize.argtypes = []
+            ole32.CoUninitialize.restype = None
             shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
             shell32.ILCreateFromPathW.restype = ctypes.c_void_p
             shell32.SHOpenFolderAndSelectItems.argtypes = [
@@ -167,18 +177,22 @@ def reveal_file_native(file_path: Path | str) -> str:
             shell32.ILFree.argtypes = [ctypes.c_void_p]
             shell32.ILFree.restype = None
 
-            ole32.CoInitialize(None)
-            pidl = shell32.ILCreateFromPathW(norm_path)
-            if pidl:
-                try:
-                    hr = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
-                    if hr == 0:
-                        return norm_path
-                finally:
-                    shell32.ILFree(pidl)
+            co_hr = ole32.CoInitialize(None)
+            try:
+                pidl = shell32.ILCreateFromPathW(norm_path)
+                if pidl:
+                    try:
+                        hr = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
+                        if hr == 0:
+                            return norm_path
+                    finally:
+                        shell32.ILFree(pidl)
+            finally:
+                if co_hr in (0, 1):
+                    ole32.CoUninitialize()
         except Exception:
             pass
-        os.startfile(os.path.normpath(str(target.parent)))
+        open_folder_native(target.parent)
     else:
         subprocess.Popen(["xdg-open", str(target.parent)])
     return norm_path
