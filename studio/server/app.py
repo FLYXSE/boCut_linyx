@@ -53,6 +53,10 @@ class ResumeReq(BaseModel):
     restart: bool = False
 
 
+class OpenFolderReq(BaseModel):
+    path: str | None = None
+
+
 class ClipRerenderReq(BaseModel):
     overrides: dict[str, Any] = Field(default_factory=dict)
     title: str | None = None
@@ -500,6 +504,95 @@ def create_app(
             "blocking_job": snap["blocking_job"],
             "queued_jobs": snap["queued_jobs"],
         }
+
+    def _allowed_open_roots() -> list[Path]:
+        return [
+            runtime.user_data_dir(),
+            paths.STORAGE_ROOT,
+            paths.OUTPUT_DIR,
+            paths.projects_root_dir(),
+            studio_db.db_path.parent,
+        ]
+
+    def _is_within_roots(target: Path, roots: list[Path]) -> bool:
+        try:
+            resolved = target.resolve(strict=False)
+        except OSError:
+            return False
+        for root in roots:
+            try:
+                r_res = root.resolve(strict=False)
+                if resolved == r_res or resolved.is_relative_to(r_res):
+                    return True
+            except OSError:
+                continue
+        return False
+
+    def _open_in_explorer(target: Path, *, select: bool = False) -> str:
+        norm_path = os.path.normpath(str(target.resolve(strict=False)))
+        if sys.platform.startswith("win"):
+            if select:
+                subprocess.Popen(
+                    ["explorer.exe", f"/select,{norm_path}"],
+                    **runtime.subprocess_hidden_kwargs(),
+                )
+            elif hasattr(os, "startfile"):
+                os.startfile(norm_path)
+            else:
+                subprocess.Popen(
+                    ["explorer.exe", norm_path],
+                    **runtime.subprocess_hidden_kwargs(),
+                )
+        else:
+            subprocess.Popen(["xdg-open", str(target.parent) if select else norm_path])
+        return norm_path
+
+    @app.post("/api/projects/{project_id}/open-folder")
+    def open_project_folder(project_id: str, req: OpenFolderReq | None = Body(default=None)) -> dict:
+        proj = studio_db.get_project(project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        roots = _allowed_open_roots()
+
+        if req is not None and req.path is not None and req.path.strip():
+            raw_req = req.path.strip()
+            req_p = Path(raw_req)
+            if ".." in req_p.parts:
+                raise HTTPException(status_code=403, detail="Доступ к указанному пути запрещён")
+            cand = req_p if req_p.is_absolute() else (runtime.user_data_dir() / req_p)
+            if not _is_within_roots(cand, roots):
+                raise HTTPException(status_code=403, detail="Доступ к указанному пути запрещён")
+
+        proj_dir = paths.resolve_project_dir(str(proj.get("output_dir") or ""), project_id)
+        if not _is_within_roots(proj_dir, roots):
+            raise HTTPException(status_code=403, detail="Путь проекта вне разрешённых директорий")
+
+        target = paths.resolve_open_folder_target(proj_dir)
+        if target is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Папка проекта не найдена на диске (возможно, была перемещена или удалена)",
+            )
+        norm_path = _open_in_explorer(target, select=False)
+        return {"ok": True, "folder": norm_path}
+
+    @app.post("/api/clips/{clip_id}/reveal")
+    def reveal_clip_file(clip_id: str) -> dict:
+        clip = studio_db.get_clip(clip_id)
+        if not clip:
+            raise HTTPException(status_code=404, detail="Клип не найден")
+        raw_mp4 = str(clip.get("mp4_path") or "").strip()
+        if not raw_mp4:
+            raise HTTPException(status_code=404, detail="Файл клипа ещё не создан")
+        mp4 = Path(raw_mp4)
+        if not mp4.is_absolute():
+            mp4 = runtime.user_data_dir() / mp4
+        if not _is_within_roots(mp4, _allowed_open_roots()):
+            raise HTTPException(status_code=403, detail="Путь клипа вне разрешённых директорий")
+        if not mp4.is_file():
+            raise HTTPException(status_code=404, detail="Файл клипа не найден на диске")
+        norm_path = _open_in_explorer(mp4, select=True)
+        return {"ok": True, "path": norm_path}
 
     @app.get("/api/error-report")
     @app.get("/api/projects/{project_id}/error-report")

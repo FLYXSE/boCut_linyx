@@ -26,13 +26,19 @@ log = logging.getLogger("studio.jobs")
 
 
 def _project_out_dir(proj: dict) -> Path:
-    raw = str(proj.get("output_dir") or "").strip()
-    if raw:
-        return Path(raw)
-    return paths.OUTPUT_DIR / "studio_projects" / str(proj["id"])
+    return paths.resolve_project_dir(
+        str(proj.get("output_dir") or ""),
+        str(proj.get("id") or ""),
+    )
 
 
-def _project_work_dir(project_id: str) -> Path:
+def _project_clips_dir(proj: dict) -> Path:
+    return paths.resolve_project_clips_dir(_project_out_dir(proj))
+
+
+def _project_work_dir(project_id: str, proj: dict | None = None) -> Path:
+    if proj is not None:
+        return _project_out_dir(proj) / "source"
     return paths.TEMP_DIR / f"studio_{project_id}"
 
 
@@ -640,16 +646,18 @@ class JobManager:
 
         if restart:
             out_dir = _project_out_dir(proj)
+            for scan_dir in (out_dir, out_dir / "clips"):
+                if scan_dir.is_dir():
+                    for pat in ("clip_*.mp4", ".staged_*.mp4"):
+                        for f in scan_dir.glob(pat):
+                            f.unlink(missing_ok=True)
             if out_dir.is_dir():
-                for pat in ("clip_*.mp4", ".staged_*.mp4"):
-                    for f in out_dir.glob(pat):
-                        f.unlink(missing_ok=True)
                 thumbs = out_dir / "thumbs"
                 if thumbs.is_dir():
                     shutil.rmtree(thumbs, ignore_errors=True)
-            work_dir = _project_work_dir(project_id)
-            if work_dir.is_dir():
-                shutil.rmtree(work_dir, ignore_errors=True)
+            for wd in (_project_work_dir(project_id, proj), _project_work_dir(project_id)):
+                if wd.is_dir():
+                    shutil.rmtree(wd, ignore_errors=True)
             self.db.replace_project_clips(project_id, [])
             updated = self.db.update_project(
                 project_id,
@@ -766,7 +774,9 @@ class JobManager:
             sysinfo = check_system()
             out_dir = _project_out_dir(proj)
             out_dir.mkdir(parents=True, exist_ok=True)
-            work_dir = _project_work_dir(project_id)
+            clips_dir = _project_clips_dir(proj)
+            clips_dir.mkdir(parents=True, exist_ok=True)
+            work_dir = _project_work_dir(project_id, proj)
             work_dir.mkdir(parents=True, exist_ok=True)
             with self._cond:
                 is_resume = bool(self._resume_flags.pop(key, False)) or bool(proj.get("checkpoint"))
@@ -785,6 +795,7 @@ class JobManager:
                 sysinfo,
                 out_dir,
             )
+            job_cfg.clips_dir = clips_dir
             self._append_log(
                 project_id,
                 "Возобновление нарезки с сохранённого чекпоинта…" if is_resume else "Запуск задачи нарезки…",
@@ -1053,7 +1064,7 @@ class JobManager:
                 str(src_media),
                 proj["config"],
                 sysinfo,
-                _project_out_dir(proj),
+                _project_clips_dir(proj),
                 overrides=clip.get("overrides") or {},
             )
             found_reg = _maybe_autodetect_split(job_cfg, src_media, sysinfo.ffmpeg)
@@ -1130,12 +1141,13 @@ class JobManager:
                     censor_intervals_list=[censor_intervals] if censor_intervals else None,
                     pre_crop=pre_crop,
                     retention_preset=job_cfg.retention_preset,
-                    retention_cache_dir=_project_work_dir(proj["id"]) / "retention_bg",
+                    retention_cache_dir=_project_work_dir(proj["id"], proj) / "retention_bg",
                     audio_stream_index=job_cfg.audio_stream_index,
                 )
                 out_dir = _project_out_dir(proj)
-                out_dir.mkdir(parents=True, exist_ok=True)
-                target = out_dir / f"clip_{int(clip['index_num']) + 1:03d}_v{int(time.time())}.mp4"
+                clips_dir = _project_clips_dir(proj)
+                clips_dir.mkdir(parents=True, exist_ok=True)
+                target = clips_dir / f"clip_{int(clip['index_num']) + 1:03d}_v{int(time.time())}.mp4"
                 shutil.move(str(rendered[0]), str(target))
             finally:
                 shutil.rmtree(work_dir, ignore_errors=True)

@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
@@ -359,6 +360,45 @@ def build_filter_complex(
     elif last == "[base]":
         parts.append("[base]null[vout]")
     return ";".join(parts)
+
+
+def _prepare_ascii_subtitle(sub_path: Path | str | None) -> tuple[Path | str | None, Path | None]:
+    """Копирует файл субтитров в ASCII tmp-путь при наличии кириллицы/спецсимволов для libass."""
+    if not sub_path:
+        return sub_path, None
+    p = Path(sub_path)
+    raw = str(p)
+    if runtime.is_ascii_path(raw) and not any(ch in raw for ch in "'[],;"):
+        return sub_path, None
+    tmp_dir = runtime.ascii_cache_dir() / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_sub = tmp_dir / f"sub_{uuid.uuid4().hex[:10]}{p.suffix or '.ass'}"
+    shutil.copy2(p, tmp_sub)
+    return tmp_sub, tmp_sub
+
+
+def _safe_ascii_fonts_dir(fonts_dir: Path | str | None) -> Path | str | None:
+    if not fonts_dir:
+        return fonts_dir
+    raw = str(fonts_dir)
+    if runtime.is_ascii_path(raw):
+        return fonts_dir
+    short = runtime.win_short_path(raw)
+    if runtime.is_ascii_path(short):
+        return Path(short)
+    cache_fonts = runtime.ascii_cache_dir() / "fonts"
+    cache_fonts.mkdir(parents=True, exist_ok=True)
+    src_dir = Path(raw)
+    if src_dir.is_dir():
+        for f in src_dir.iterdir():
+            if f.is_file() and f.suffix.lower() in {".ttf", ".otf", ".ttc"}:
+                dst = cache_fonts / f.name
+                if not dst.is_file():
+                    try:
+                        shutil.copy2(f, dst)
+                    except OSError:
+                        pass
+    return cache_fonts
 
 
 def finalize_clip(staged: Path, out_path: Path) -> None:
@@ -851,10 +891,13 @@ def render_clips(
 
         def _attempt_render(enc_name: str, preset_name: str | None) -> None:
             cens_i = censor_intervals_list[index] if censor_intervals_list else None
+            raw_sub = subtitle_paths[index] if subtitle_paths else None
+            safe_sub, tmp_sub_cleanup = _prepare_ascii_subtitle(raw_sub)
+            safe_fonts = _safe_ascii_fonts_dir(fonts_dir)
             cmd = build_command(
                 ffmpeg, source, segment, staged, mode_i, enc_name, banner_i,
-                subtitles=subtitle_paths[index] if subtitle_paths else None,
-                audio_filter=audio_filter, fonts_dir=fonts_dir, crop_path=path_i,
+                subtitles=safe_sub,
+                audio_filter=audio_filter, fonts_dir=safe_fonts, crop_path=path_i,
                 split=split, timed_plan=plan_i, banner_has_audio=banner_has_audio,
                 duck_volume=duck_volume, banner_audio_volume=banner_audio_volume,
                 ffmpeg_threads=ffmpeg_threads, ffmpeg_preset=preset_name,
@@ -873,6 +916,9 @@ def render_clips(
             except BaseException:
                 staged.unlink(missing_ok=True)
                 raise
+            finally:
+                if tmp_sub_cleanup is not None:
+                    tmp_sub_cleanup.unlink(missing_ok=True)
 
         try:
             try:

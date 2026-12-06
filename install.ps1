@@ -18,8 +18,8 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "boCut\app"),
-    [string]$DataDir = (Join-Path $env:LOCALAPPDATA "boCut\data"),
+    [string]$InstallDir = "",
+    [string]$DataDir = "",
     [string]$Branch = "main",
     [switch]$Update,
     [switch]$Uninstall
@@ -31,11 +31,60 @@ $ProgressPreference = "SilentlyContinue"
 $env:PYTHONIOENCODING = "utf-8"
 $env:PYTHONUTF8 = "1"
 
+function Test-IsAsciiPath($Path) {
+    if (-not $Path) { return $true }
+    return ($Path -notmatch '[^\x00-\x7F]')
+}
+
 function Write-Step($msg)  { Write-Host "==> $msg" -ForegroundColor Cyan }
 function Write-Ok($msg)    { Write-Host "  [OK] $msg" -ForegroundColor Green }
 function Write-Warn2($msg) { Write-Host "  [!] $msg" -ForegroundColor Yellow }
 function Write-Err2($msg)  { Write-Host "  [X] $msg" -ForegroundColor Red }
 function Fail($msg)        { Write-Err2 $msg; exit 1 }
+
+$UseAsciiBase = $false
+if (-not (Test-IsAsciiPath $env:LOCALAPPDATA)) {
+    $UseAsciiBase = $true
+}
+
+if (-not $InstallDir) {
+    if ($UseAsciiBase) {
+        $BaseDir = if ($env:PUBLIC -and (Test-IsAsciiPath $env:PUBLIC)) { Join-Path $env:PUBLIC "boCut" } else { "C:\boCut" }
+        try {
+            New-Item -ItemType Directory -Force -Path $BaseDir | Out-Null
+        } catch {
+            $BaseDir = "C:\boCut"
+        }
+        $InstallDir = Join-Path $BaseDir "app"
+        if (-not $DataDir) { $DataDir = Join-Path $BaseDir "data" }
+        Write-Warn2 "Профиль Windows содержит не-ASCII символы ($env:LOCALAPPDATA) — ставлю в ASCII-путь: $BaseDir"
+    } else {
+        $InstallDir = Join-Path $env:LOCALAPPDATA "boCut\app"
+    }
+}
+if (-not $DataDir) {
+    if (-not (Test-IsAsciiPath $env:LOCALAPPDATA)) {
+        $DataDir = Join-Path (Split-Path $InstallDir -Parent) "data"
+    } else {
+        $DataDir = Join-Path $env:LOCALAPPDATA "boCut\data"
+    }
+}
+
+$AsciiCacheDir = $null
+if ($UseAsciiBase -or -not (Test-IsAsciiPath $env:TEMP) -or -not (Test-IsAsciiPath $InstallDir)) {
+    $parentBase = Split-Path $InstallDir -Parent
+    $AsciiCacheDir = if (Test-IsAsciiPath $parentBase) { Join-Path $parentBase "cache" } else { "C:\Users\Public\boCut\cache" }
+    foreach ($sub in @("", "uv", "uv-python", "tmp", "hf")) {
+        $d = if ($sub) { Join-Path $AsciiCacheDir $sub } else { $AsciiCacheDir }
+        New-Item -ItemType Directory -Force -Path $d | Out-Null
+    }
+    $env:UV_CACHE_DIR = Join-Path $AsciiCacheDir "uv"
+    $env:UV_PYTHON_INSTALL_DIR = Join-Path $AsciiCacheDir "uv-python"
+    $env:TEMP = Join-Path $AsciiCacheDir "tmp"
+    $env:TMP = Join-Path $AsciiCacheDir "tmp"
+    $env:HF_HOME = Join-Path $AsciiCacheDir "hf"
+    $env:HF_HUB_CACHE = Join-Path $AsciiCacheDir "hf"
+}
 
 # Загрузка файла с повторами (сеть/прокси/raw.githubusercontent порой обрываются).
 function Invoke-DownloadRetry($Url, $OutFile, $Attempts = 5) {
@@ -192,17 +241,32 @@ if (-not (Test-Path (Join-Path $InstallDir "studio\desktop.py"))) {
 }
 
 # ---------------------------------------------------------------- Хелперы Python 3.12
+function Invoke-NativeStep([scriptblock]$Action) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $global:LASTEXITCODE = 0
+        & $Action *> $null
+        return [int]$LASTEXITCODE
+    } catch {
+        return 1
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 function Test-PythonExecutable($ExePath) {
     if (-not $ExePath -or -not (Test-Path $ExePath)) { return $false }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     try {
-        $prev = $ErrorActionPreference
-        $ErrorActionPreference = "Continue"
+        $global:LASTEXITCODE = 0
         & $ExePath -c "import sys; assert sys.version_info[:2] == (3, 12)" *> $null
-        $ok = ($LASTEXITCODE -eq 0)
-        $ErrorActionPreference = $prev
-        return $ok
+        return ($LASTEXITCODE -eq 0)
     } catch {
         return $false
+    } finally {
+        $ErrorActionPreference = $prev
     }
 }
 
@@ -210,10 +274,14 @@ function Find-SystemPython312 {
     # 1. Утилита py (официальный лаунчер python.org).
     $py = Get-Command py -ErrorAction SilentlyContinue
     if ($py) {
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
         try {
             $exe = (& py -3.12 -c "import sys; print(sys.executable)" 2>$null | Out-String).Trim()
             if ($exe -and (Test-PythonExecutable $exe)) { return $exe }
-        } catch { }
+        } catch { } finally {
+            $ErrorActionPreference = $prev
+        }
     }
     # 2. Стандартные пути установки python.org.
     $cands = @(
@@ -245,40 +313,44 @@ function New-BoCutVenv($VenvDir, $VenvPy) {
     $sysPy = Find-SystemPython312
     if ($sysPy) {
         Write-Ok "Найден системный Python 3.12: $sysPy"
-        try { & uv venv --python "$sysPy" --no-managed-python "$VenvDir" *> $null } catch { }
-        if (-not (Test-PythonExecutable $VenvPy)) {
+        $rc = Invoke-NativeStep { & uv venv --python "$sysPy" --no-managed-python "$VenvDir" }
+        if ($rc -ne 0 -or -not (Test-PythonExecutable $VenvPy)) {
             Remove-BrokenVenv $VenvDir
-            try { & $sysPy -m venv "$VenvDir" *> $null } catch { }
+            Invoke-NativeStep { & $sysPy -m venv "$VenvDir" } | Out-Null
         }
         if (Test-PythonExecutable $VenvPy) { return $true }
     } else {
         # Попытка 2: штатный uv с предпочтением системного Python.
-        try { $out = (& uv venv --python 3.12 --python-preference system "$VenvDir" 2>&1 | Out-String) } catch { $out = "" }
+        Invoke-NativeStep { & uv venv --python 3.12 --python-preference system "$VenvDir" } | Out-Null
         if (Test-PythonExecutable $VenvPy) { return $true }
     }
 
     # Попытка 3: починка битого кэша uv (0xc0e90002 / сбой запуска).
     Write-Warn2 "Сбой запуска встроенного Python из uv — пробую переустановить кэш Python 3.12..."
-    try { & uv python uninstall 3.12 *> $null } catch { }
-    try { & uv python install --reinstall 3.12 *> $null } catch { }
+    Invoke-NativeStep { & uv python uninstall 3.12 } | Out-Null
+    Invoke-NativeStep { & uv python install --reinstall 3.12 } | Out-Null
     Remove-BrokenVenv $VenvDir
-    try { $out = (& uv venv --python 3.12 "$VenvDir" 2>&1 | Out-String) } catch { $out = "" }
+    Invoke-NativeStep { & uv venv --python 3.12 "$VenvDir" } | Out-Null
     if (Test-PythonExecutable $VenvPy) { return $true }
 
     # Попытка 4: официальный подписанный Python 3.12 через winget.
     $winget = Get-Command winget -ErrorAction SilentlyContinue
     if ($winget) {
         Write-Warn2 "Windows или антивирус блокирует портативный Python из uv (0xc0e90002). Ставлю официальный подписанный Python 3.12..."
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
         try {
             & winget install -e --id Python.Python.3.12 --scope user --accept-source-agreements --accept-package-agreements
-        } catch { }
+        } catch { } finally {
+            $ErrorActionPreference = $prev
+        }
         $sysPy = Find-SystemPython312
         if ($sysPy) {
             Remove-BrokenVenv $VenvDir
-            try { & uv venv --python "$sysPy" --no-managed-python "$VenvDir" *> $null } catch { }
+            Invoke-NativeStep { & uv venv --python "$sysPy" --no-managed-python "$VenvDir" } | Out-Null
             if (-not (Test-PythonExecutable $VenvPy)) {
                 Remove-BrokenVenv $VenvDir
-                try { & $sysPy -m venv "$VenvDir" *> $null } catch { }
+                Invoke-NativeStep { & $sysPy -m venv "$VenvDir" } | Out-Null
             }
             if (Test-PythonExecutable $VenvPy) { return $true }
         }
@@ -309,12 +381,30 @@ if (Test-PythonExecutable $venvPy) {
 Write-Ok "venv: $venvDir"
 
 $reqFile = Join-Path $InstallDir "requirements.txt"
-& uv pip install --python "$venvPy" -r "$reqFile"
-if ($LASTEXITCODE -ne 0) {
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    & uv pip install --python "$venvPy" -r "$reqFile"
+    $uvPipRc = [int]$LASTEXITCODE
+} catch {
+    $uvPipRc = 1
+} finally {
+    $ErrorActionPreference = $prevEap
+}
+if ($uvPipRc -ne 0) {
     Write-Warn2 "uv pip install не удался — пробую pip внутри проверенного venv"
-    try { & "$venvPy" -m ensurepip --upgrade *> $null } catch { }
-    & "$venvPy" -m pip install --disable-pip-version-check -r "$reqFile"
-    if ($LASTEXITCODE -ne 0) { Fail "Не удалось установить зависимости (uv и pip)" }
+    Invoke-NativeStep { & "$venvPy" -m ensurepip --upgrade } | Out-Null
+    $prevEap2 = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & "$venvPy" -m pip install --disable-pip-version-check -r "$reqFile"
+        $pipRc = [int]$LASTEXITCODE
+    } catch {
+        $pipRc = 1
+    } finally {
+        $ErrorActionPreference = $prevEap2
+    }
+    if ($pipRc -ne 0) { Fail "Не удалось установить зависимости (uv и pip)" }
 }
 Write-Ok "Зависимости установлены"
 
@@ -331,40 +421,51 @@ Write-Step "Этап 5/5: команда bocut, PATH и ярлыки"
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 
 # Маркер установки: код отдельно от данных (обновления не затирают DataDir).
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
 $marker = @{
     install_dir = $InstallDir
     data_dir    = $DataDir
     branch      = $Branch
     version     = "1.1.4"
 } | ConvertTo-Json
-[System.IO.File]::WriteAllText((Join-Path $InstallDir ".bocut_install.json"), $marker, (New-Object System.Text.UTF8Encoding $false))
+[System.IO.File]::WriteAllText((Join-Path $InstallDir ".bocut_install.json"), $marker, $utf8NoBom)
+[System.IO.File]::WriteAllText((Join-Path $InstallDir ".bocut_data_dir"), $DataDir, $utf8NoBom)
 
-# bocut.cmd
+# bocut.cmd (строго UTF-8 БЕЗ BOM)
 $cmdPath = Join-Path $InstallDir "bocut.cmd"
-$cmdContent = @'
+$hfLine = ""
+if ($AsciiCacheDir -or -not (Test-IsAsciiPath $env:USERPROFILE)) {
+    $hfLine = "set `"HF_HOME=%~dp0..\cache\hf`"`r`nset `"HF_HUB_CACHE=%~dp0..\cache\hf`"`r`n"
+} else {
+    $hfLine = "if exist `"%~dp0..\cache`" (`r`n    set `"HF_HOME=%~dp0..\cache\hf`"`r`n    set `"HF_HUB_CACHE=%~dp0..\cache\hf`"`r`n)`r`n"
+}
+$cmdContent = @"
 @echo off
 setlocal
+chcp 65001 >nul
 set "BOCUT_HOME=%~dp0"
-if "%~1"=="" goto run
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+$hfLine`if "%~1"=="" goto run
 if /i "%~1"=="update" goto update
 if /i "%~1"=="doctor" goto doctor
 if /i "%~1"=="uninstall" goto uninstall
 echo Unknown command: %~1  (use: bocut ^| update ^| doctor ^| uninstall)
 exit /b 1
 :run
-start "" "%BOCUT_HOME%.venv\Scripts\pythonw.exe" "%BOCUT_HOME%studio\desktop.py"
+start "" "%BOCUT_HOME%.venv\Scripts\pythonw.exe" -X utf8 "%BOCUT_HOME%studio\desktop.py"
 exit /b 0
 :update
 powershell -NoProfile -ExecutionPolicy Bypass -File "%BOCUT_HOME%install.ps1" -Update -InstallDir "%BOCUT_HOME%."
 exit /b 0
 :doctor
-"%BOCUT_HOME%.venv\Scripts\python.exe" "%BOCUT_HOME%studio\desktop.py" --doctor
+"%BOCUT_HOME%.venv\Scripts\python.exe" -X utf8 "%BOCUT_HOME%studio\desktop.py" --doctor
 exit /b 0
 :uninstall
 powershell -NoProfile -ExecutionPolicy Bypass -File "%BOCUT_HOME%install.ps1" -Uninstall -InstallDir "%BOCUT_HOME%."
 exit /b 0
-'@
-[System.IO.File]::WriteAllText($cmdPath, $cmdContent, (New-Object System.Text.UTF8Encoding $false))
+"@
+[System.IO.File]::WriteAllText($cmdPath, $cmdContent, $utf8NoBom)
 Write-Ok "bocut.cmd создан"
 
 # PATH (HKCU\Environment)
@@ -386,7 +487,7 @@ foreach ($folder in @([Environment]::GetFolderPath("Desktop"), [Environment]::Ge
     $lnk = Join-Path $folder "boCut Studio.lnk"
     $sc = $shell.CreateShortcut($lnk)
     $sc.TargetPath = $pythonw
-    $sc.Arguments = "`"$(Join-Path $InstallDir 'studio\desktop.py')`""
+    $sc.Arguments = "-X utf8 `"$(Join-Path $InstallDir 'studio\desktop.py')`""
     $sc.WorkingDirectory = $InstallDir
     if (Test-Path $icon) { $sc.IconLocation = $icon }
     $sc.Description = "boCut Studio — нарезка видео в Shorts/Reels"

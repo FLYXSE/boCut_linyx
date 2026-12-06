@@ -17,7 +17,7 @@ from bot import clips_store, keyboards as kb
 from bot.config import (BotConfig, fix_missing_banner, list_banners, list_presets,
                         load_last_settings, preset_region, save_last_settings)
 from bot.worker import Job, Worker
-from core import ai, paths, publisher, webcam_detect
+from core import ai, paths, publisher, runtime, webcam_detect
 from core.downloader import grab_frame
 from core.pipeline import JobConfig
 from core.processor import BannerSettings, SplitSettings
@@ -174,7 +174,7 @@ async def _auto_webcam(
             if not png.is_file():
                 grab_frame(d.src, t, png, ff_dir, log=lambda m: log.info(m))
                 if not frames:
-                    img = cv2.imread(str(png))
+                    img = runtime.cv2_imread_unicode(png)
                     if img is not None:
                         frames = [img]
             return webcam_detect.detect_webcam_with_fallback(

@@ -76,7 +76,8 @@ def _make_detector():
         model_path = _MODEL
     if model_path.exists() and hasattr(cv2, "FaceDetectorYN"):
         try:
-            return "yunet", cv2.FaceDetectorYN.create(str(model_path), "", (320, 320), 0.6, 0.3, 5000)
+            safe_model = runtime.ensure_ascii_model_path(model_path)
+            return "yunet", cv2.FaceDetectorYN.create(str(safe_model), "", (320, 320), 0.6, 0.3, 5000)
         except Exception:
             pass
     # Каскад загружается один раз на детектор. Требуется opencv-python 4.x
@@ -87,7 +88,8 @@ def _make_detector():
     if xml is None:
         return "none", None
     try:
-        cascade = cv2.CascadeClassifier(str(xml))
+        safe_xml = runtime.ensure_ascii_model_path(xml)
+        cascade = cv2.CascadeClassifier(str(safe_xml))
     except Exception:
         return "none", None
     if cascade.empty():
@@ -312,7 +314,7 @@ def build_crop_path(
         crop_w = src_w
         crop_h = max(2, int(round(src_w * ah / aw)))
 
-    cap = cv2.VideoCapture(str(source))
+    cap = runtime.cv2_video_capture_unicode(source)
     if not cap.isOpened():
         return None
     try:

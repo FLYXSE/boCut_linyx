@@ -295,12 +295,66 @@ def find_ytdlp() -> str | None:
     return runtime.find_ytdlp()
 
 
+def projects_root_dir() -> Path:
+    """Корневая папка проектов Studio: USER_DATA_DIR/projects (или кастомный OUTPUT_DIR/STORAGE_ROOT)."""
+    if (os.environ.get("OUTPUT_DIR") or "").strip() or (OUTPUT_DIR != STORAGE_ROOT / "output"):
+        return OUTPUT_DIR / "projects"
+    if (os.environ.get("STORAGE_ROOT") or "").strip():
+        return STORAGE_ROOT / "projects"
+    if runtime._data_mode():
+        return runtime.default_storage_root() / "projects"
+    return OUTPUT_DIR / "studio_projects"
+
+
 def allocate_project_dir(desired_name: str, base_root: Path | None = None) -> Path:
-    """Создаёт и возвращает уникальную папку проекта на диске."""
-    root = base_root if base_root is not None else (OUTPUT_DIR / "studio_projects")
+    """Создаёт и возвращает уникальную папку проекта на диске (внутри data/projects/<имя>/)."""
+    root = base_root if base_root is not None else projects_root_dir()
     root.mkdir(parents=True, exist_ok=True)
     existing = [p.name for p in root.iterdir()]
     name = unique_project_name(desired_name, existing, max_len=65)
     folder = root / name
     folder.mkdir(parents=True, exist_ok=True)
+    (folder / "clips").mkdir(parents=True, exist_ok=True)
     return folder
+
+
+def resolve_project_dir(raw_output_dir: str | None, project_id: str = "") -> Path:
+    """Резолвит путь папки проекта: абсолютный как есть, относительный — от USER_DATA_DIR."""
+    raw = str(raw_output_dir or "").strip()
+    if raw:
+        p = Path(raw)
+        if not p.is_absolute():
+            return runtime.user_data_dir() / p
+        return p
+    pid = str(project_id or "").strip()
+    if pid:
+        cand = projects_root_dir() / pid
+        if cand.exists():
+            return cand
+        legacy = OUTPUT_DIR / "studio_projects" / pid
+        if legacy.exists():
+            return legacy
+        return cand
+    return projects_root_dir()
+
+
+def resolve_project_clips_dir(proj_dir: Path) -> Path:
+    """Возвращает папку clips/ внутри папки проекта для сохранения готовых клипов."""
+    return proj_dir / "clips"
+
+
+def resolve_open_folder_target(proj_dir: Path) -> Path | None:
+    """Возвращает папку для открытия в Проводнике: clips/ -> папка проекта -> None (404)."""
+    if not proj_dir.is_dir():
+        return None
+    clips_dir = proj_dir / "clips"
+    if clips_dir.is_dir():
+        has_clips_inside = any(
+            f.is_file() and f.suffix.lower() == ".mp4" for f in clips_dir.iterdir()
+        )
+        has_legacy_clips_in_root = any(
+            f.is_file() and f.suffix.lower() == ".mp4" for f in proj_dir.iterdir()
+        )
+        if has_clips_inside or not has_legacy_clips_in_root:
+            return clips_dir
+    return proj_dir

@@ -85,6 +85,7 @@ class JobConfig:
     movie_title: str = ""
     max_quality: str = "1080p"          # 720p | 1080p | max
     auto_vod_minutes: int = 25          # авто-переключение длинных видео (>N мин) в VOD-схему; 0 = выкл
+    clips_dir: Path | None = None       # подпапка clips/ для готовых .mp4 (если None -> out_dir)
 
     @property
     def is_url(self) -> bool:
@@ -565,11 +566,13 @@ def run_job(
         on_plan_ready(video_path, metas, words or [], segments, clip_sources)
 
     on_progress("Рендер клипов…", 0.8)
+    render_target_dir = config.clips_dir if config.clips_dir is not None else config.out_dir
+    render_target_dir.mkdir(parents=True, exist_ok=True)
     results = render_clips(
         config.ffmpeg,
         video_path,
         segments,
-        config.out_dir,
+        render_target_dir,
         config.crop_mode,
         config.encoder,
         banner=config.banner,

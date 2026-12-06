@@ -49,7 +49,8 @@ interface Props {
   onRenameProject: (title: string) => Promise<void>;
   onRerenderClip: (clipId: string) => void;
   onEditClip: (clip: Clip) => void;
-  onRevealClip: (mp4Path: string) => void;
+  onRevealClip: (clip: Clip) => void;
+  onOpenProjectFolder: (projectId: string) => void;
   onPublishClip: (clip: Clip) => void;
   selectedBatchIds: string[];
   onToggleBatchSelect: (clipId: string) => void;
@@ -132,6 +133,7 @@ export const ClipsGrid: React.FC<Props> = ({
   onRerenderClip,
   onEditClip,
   onRevealClip,
+  onOpenProjectFolder,
   onPublishClip,
   selectedBatchIds,
   onToggleBatchSelect,
@@ -629,9 +631,9 @@ export const ClipsGrid: React.FC<Props> = ({
               {project.output_dir && (
                 <button
                   type="button"
-                  onClick={() => onRevealClip(project.output_dir!)}
+                  onClick={() => onOpenProjectFolder(project.id)}
                   className="text-[11px] text-slate-400 hover:text-slate-200 inline-flex items-center gap-1 shrink-0"
-                  title={`Открыть папку проекта: ${project.output_dir}`}
+                  title={`Открыть папку с клипами: ${project.output_dir}`}
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                   Папка
@@ -1149,7 +1151,7 @@ export const ClipsGrid: React.FC<Props> = ({
                       <button
                         type="button"
                         disabled={!clip.mp4_path}
-                        onClick={() => onRevealClip(clip.mp4_path)}
+                        onClick={() => onRevealClip(clip)}
                         className="py-1.5 px-2 rounded-lg bg-[#1C2130] hover:bg-[#252C40] border border-[#232838] text-[11px] text-slate-200 disabled:opacity-40"
                         title="Показать в папке"
                       >

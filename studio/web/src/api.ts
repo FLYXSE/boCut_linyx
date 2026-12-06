@@ -166,6 +166,14 @@ export const api = {
     return data as { ok: boolean; uploaded: BannerAsset; banners: BannerAsset[] };
   },
   openBannersFolder: () => req<{ ok: boolean; folder: string }>("/api/banners/open-folder", { method: "POST" }),
+  openProjectFolder: (projectId: string) =>
+    req<{ ok: boolean; folder: string }>(`/api/projects/${encodeURIComponent(projectId)}/open-folder`, {
+      method: "POST",
+    }),
+  revealClipFile: (clipId: string) =>
+    req<{ ok: boolean; path: string }>(`/api/clips/${encodeURIComponent(clipId)}/reveal`, {
+      method: "POST",
+    }),
   listProjects: () =>
     req<{
       projects: Project[];

@@ -32,6 +32,11 @@ from core import paths, runtime, youtube_auth  # noqa: E402
 from utils import env_file  # noqa: E402
 
 runtime.ensure_stdio()
+if not runtime.is_ascii_path(Path.home()) or not runtime.is_ascii_path(runtime.user_data_dir()):
+    _hf_ascii = runtime.ascii_cache_dir() / "hf"
+    _hf_ascii.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("HF_HOME", str(_hf_ascii))
+    os.environ.setdefault("HF_HUB_CACHE", str(_hf_ascii))
 load_dotenv(runtime.env_path(), override=True)
 
 
@@ -100,13 +105,23 @@ class StudioApi:
         target = Path(path)
         if not target.exists():
             return False
+        norm = os.path.normpath(str(target.resolve(strict=False)))
         if sys.platform.startswith("win"):
-            subprocess.Popen(
-                ["explorer", f"/select,{target}"],
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+            if target.is_dir():
+                if hasattr(os, "startfile"):
+                    os.startfile(norm)
+                else:
+                    subprocess.Popen(
+                        ["explorer.exe", norm],
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+            else:
+                subprocess.Popen(
+                    ["explorer.exe", f"/select,{norm}"],
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
         else:
-            subprocess.Popen(["xdg-open", str(target.parent)])
+            subprocess.Popen(["xdg-open", norm if target.is_dir() else str(target.parent)])
         return True
 
     def open_youtube_login(self) -> dict:

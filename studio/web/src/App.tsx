@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { api, nativePickVideo, nativeRevealFile } from "./api";
+import { api, nativePickVideo } from "./api";
 import { BatchReelsModal } from "./components/BatchReelsModal";
 import { ClipEditorModal } from "./components/ClipEditorModal";
 import { ClipsGrid } from "./components/ClipsGrid";
@@ -615,7 +615,20 @@ export default function App() {
               setSelectedClipId(c.id);
               setEditorClipId(c.id);
             }}
-            onRevealClip={nativeRevealFile}
+            onRevealClip={async (c) => {
+              try {
+                await api.revealClipFile(c.id);
+              } catch (e) {
+                setErrorMsg(e instanceof Error ? e.message : String(e));
+              }
+            }}
+            onOpenProjectFolder={async (projectId) => {
+              try {
+                await api.openProjectFolder(projectId);
+              } catch (e) {
+                setErrorMsg(e instanceof Error ? e.message : String(e));
+              }
+            }}
             onPublishClip={handlePublishClip}
             selectedBatchIds={selectedBatchIds}
             onToggleBatchSelect={toggleBatchSelect}
