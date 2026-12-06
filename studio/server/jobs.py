@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import secrets
 import shutil
@@ -14,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from core import ai, banner_timing, paths, processor, publisher, runtime, splitter, transcriber, webcam_detect
+from core import ai, banner_timing, downloader, paths, processor, publisher, runtime, source_cache, splitter, transcriber, webcam_detect
 from core.downloader import DownloadCancelled
 from core.pipeline import JobConfig, run_job
 from core.processor import CancelledError, Renderer, SplitSettings, render_clips, split_heights
@@ -237,6 +238,9 @@ class JobManager:
         self._logs: dict[str, deque[str]] = {}
         self._batch_jobs: dict[str, dict[str, Any]] = {}
         self._batch_cancels: dict[str, threading.Event] = {}
+        self._batch_rerender_jobs: dict[str, dict[str, Any]] = {}
+        self._batch_rerender_cancels: dict[str, threading.Event] = {}
+        self._batch_rerender_renderers: dict[str, Renderer] = {}
         self._resume_flags: dict[tuple[str, int], bool] = {}
 
         recovered = self.db.recover_zombie_projects()
@@ -838,6 +842,8 @@ class JobManager:
                 updates: dict[str, Any] = {}
                 if cp_state.get("media_path"):
                     updates["source_media_path"] = str(cp_state["media_path"])
+                if cp_state.get("source_cache_key"):
+                    updates["source_cache_key"] = str(cp_state["source_cache_key"])
                 if isinstance(cp_state.get("words"), list) and cp_state["words"]:
                     updates["transcript"] = cp_state["words"]
                 slim_cp = {k: v for k, v in cp_state.items() if k != "words"}
@@ -1479,3 +1485,409 @@ class JobManager:
         with self._lock:
             state["current_clip_id"] = None
             state["status"] = "cancelled" if (cancelled or ev.is_set()) else "done"
+
+    # ------------------------------------------------- source cache & batch rerender
+    def active_source_cache_keys(self) -> set[str]:
+        keys: set[str] = set()
+        for proj in self.db.list_projects():
+            if proj.get("status") not in NON_BLOCKING_STATUSES:
+                k = str(proj.get("source_cache_key") or "").strip()
+                if not k:
+                    src = str(proj.get("source_url_or_path") or "").strip()
+                    if src.lower().startswith(("http://", "https://")):
+                        k = source_cache.canonical_source_key(src)
+                if k:
+                    keys.add(k)
+        with self._lock:
+            for pid, bstate in self._batch_rerender_jobs.items():
+                if bstate.get("status") in ("queued", "running", "restoring"):
+                    p = self.db.get_project(pid)
+                    if p:
+                        k = str(p.get("source_cache_key") or "").strip()
+                        if not k and str(p.get("source_url_or_path") or "").lower().startswith(("http://", "https://")):
+                            k = source_cache.canonical_source_key(p["source_url_or_path"])
+                        if k:
+                            keys.add(k)
+        return keys
+
+    def _resolve_or_restore_project_source(
+        self,
+        proj: dict,
+        sysinfo,
+        *,
+        cancel_event: threading.Event | None = None,
+        status_cb=None,
+    ) -> Path:
+        raw_src_media = str(proj.get("source_media_path") or "").strip()
+        if raw_src_media:
+            p = Path(raw_src_media)
+            if p.is_file() and p.stat().st_size > 0:
+                return p
+
+        src_url_or_path = str(proj.get("source_url_or_path") or "").strip()
+        cached = source_cache.find_cached_video_for_project(
+            proj.get("source_cache_key"),
+            src_url_or_path,
+        )
+        if cached is not None:
+            self.db.update_project(proj["id"], source_media_path=str(cached))
+            return cached
+
+        # Совместимость со старыми проектами: исходник внутри projects/<name>/source/
+        work_dir = _project_work_dir(proj["id"], proj)
+        if work_dir.is_dir():
+            for ext in ("*.mp4", "*.mkv", "*.webm", "*.mov", "*.m4v"):
+                cands = [f for f in work_dir.glob(ext) if f.is_file() and f.stat().st_size > 10000]
+                if cands:
+                    chosen = max(cands, key=lambda f: f.stat().st_size)
+                    self.db.update_project(proj["id"], source_media_path=str(chosen))
+                    return chosen
+
+        is_url = src_url_or_path.lower().startswith(("http://", "https://"))
+        if not is_url:
+            if src_url_or_path and Path(src_url_or_path).is_file():
+                return Path(src_url_or_path)
+            raise FileNotFoundError(f"Исходный локальный файл не найден на диске: {src_url_or_path}")
+
+        if status_cb:
+            status_cb("Восстанавливаю исходник из ссылки…")
+        self._append_log(proj["id"], "Исходник не найден в кэше — восстанавливаю из ссылки…")
+        dl_temp = work_dir / "restore_dl"
+        dl_temp.mkdir(parents=True, exist_ok=True)
+        try:
+            job_cfg = build_job_config(src_url_or_path, proj.get("config") or {}, sysinfo, _project_out_dir(proj))
+            restored = downloader.download_video(
+                src_url_or_path,
+                dl_temp,
+                Path(sysinfo.ffmpeg).parent,
+                log=lambda m: self._append_log(proj["id"], m),
+                cancel_event=cancel_event,
+                max_quality=job_cfg.max_quality,
+            )
+        finally:
+            shutil.rmtree(dl_temp, ignore_errors=True)
+        cache_key = source_cache.canonical_source_key(src_url_or_path)
+        self.db.update_project(
+            proj["id"],
+            source_media_path=str(restored),
+            source_cache_key=cache_key,
+        )
+        return restored
+
+    def _rerender_single_clip_atomic(
+        self,
+        proj: dict,
+        clip: dict,
+        src_media: Path,
+        sysinfo,
+        *,
+        config_overrides: dict[str, Any] | None = None,
+        cancel_event: threading.Event | None = None,
+        renderer: Renderer | None = None,
+    ) -> Path:
+        merged_cfg = dict(proj.get("config") or {})
+        if config_overrides:
+            merged_cfg.update(config_overrides)
+        merged_ov = dict(clip.get("overrides") or {})
+        if config_overrides:
+            for k in ("crop_mode", "split", "webcam_region", "banner", "banner_mode", "subs_enabled", "sub_style", "sub_accent", "sub_caps", "sub_font", "retention_preset"):
+                if k in config_overrides:
+                    merged_ov.pop(k, None)
+
+        job_cfg = build_job_config(
+            str(src_media),
+            merged_cfg,
+            sysinfo,
+            _project_out_dir(proj),
+            overrides=merged_ov,
+        )
+        _maybe_autodetect_split(job_cfg, src_media, sysinfo.ffmpeg)
+
+        rel_start = float(clip["rel_start_sec"])
+        rel_end = float(clip["rel_end_sec"])
+        clip_start_orig = float(clip["start_sec"])
+        clip_end_orig = float(clip["end_sec"])
+        time_offset = rel_start - clip_start_orig
+        clip_dur = max(0.2, rel_end - rel_start)
+        censor_intervals = [
+            (
+                max(0.0, float(w["start"]) - clip_start_orig),
+                min(clip_dur, float(w["end"]) - clip_start_orig),
+            )
+            for w in (clip.get("words") or [])
+            if w.get("censored")
+            and float(w["end"]) > clip_start_orig
+            and float(w["start"]) < clip_end_orig
+        ]
+
+        out_dir = _project_out_dir(proj)
+        clips_dir = _project_clips_dir(proj)
+        clips_dir.mkdir(parents=True, exist_ok=True)
+        existing_mp4 = str(clip.get("mp4_path") or "").strip()
+        if existing_mp4:
+            target = Path(existing_mp4)
+            if not target.is_absolute():
+                target = runtime.user_data_dir() / target
+            target.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            target = clips_dir / f"clip_{int(clip['index_num']) + 1:03d}.mp4"
+
+        tmp_target = target.with_name(f"{target.stem}.rerender.tmp.mp4")
+        work_dir = paths.TEMP_DIR / "studio_rerender" / f"{clip['id']}_{secrets.token_hex(3)}"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            clip_ov = clip.get("overrides") or {}
+            ass_path, fonts_dir = _build_clip_ass(
+                clip.get("words") or [],
+                rel_start,
+                rel_end,
+                work_dir / "sub.ass",
+                job_cfg,
+                time_offset=time_offset,
+                top_badge=str(clip_ov.get("top_badge") or "") or None,
+            )
+            pre_crop = None
+            if job_cfg.movie_autocrop:
+                cp_crop = str((proj.get("checkpoint") or {}).get("pre_crop") or "").strip()
+                pre_crop = cp_crop or processor.detect_letterbox_crop(sysinfo.ffmpeg, sysinfo.ffprobe, src_media)
+            timed_plans = None
+            if job_cfg.banner is not None and job_cfg.banner_mode == "timed":
+                dur, _ = processor.probe_banner_media(sysinfo.ffprobe, job_cfg.banner.path)
+                local_words = [
+                    (float(w["start"]) - clip_start_orig, float(w["end"]) - clip_start_orig)
+                    for w in (clip.get("words") or [])
+                    if not w.get("hidden")
+                    and float(w["end"]) > clip_start_orig
+                    and float(w["start"]) < clip_end_orig
+                ]
+                win, _ = banner_timing.compute_timed_banner_window(clip_dur, dur, local_words)
+                timed_plans = [win]
+
+            rendered = render_clips(
+                sysinfo.ffmpeg,
+                src_media,
+                [splitter.Segment(rel_start, rel_end)],
+                work_dir,
+                job_cfg.crop_mode,
+                job_cfg.encoder,
+                banner=job_cfg.banner,
+                subtitle_paths=[ass_path] if ass_path else None,
+                fonts_dir=fonts_dir,
+                split=job_cfg.split,
+                banner_mode=job_cfg.banner_mode,
+                timed_plans=timed_plans,
+                duck_volume=job_cfg.banner_duck_volume,
+                workers=1,
+                ffmpeg_threads=job_cfg.ffmpeg_threads,
+                ffmpeg_preset=job_cfg.ffmpeg_preset,
+                below_normal=job_cfg.below_normal,
+                cancel_event=cancel_event,
+                renderer=renderer,
+                censor_intervals_list=[censor_intervals] if censor_intervals else None,
+                pre_crop=pre_crop,
+                retention_preset=job_cfg.retention_preset,
+                retention_cache_dir=_project_work_dir(proj["id"], proj) / "retention_bg",
+                audio_stream_index=job_cfg.audio_stream_index,
+            )
+            if not rendered or not rendered[0].is_file() or rendered[0].stat().st_size <= 0:
+                raise RuntimeError("FFmpeg вернул пустой файл при перерендере")
+            shutil.move(str(rendered[0]), str(tmp_target))
+            os.replace(tmp_target, target)
+        except BaseException:
+            tmp_target.unlink(missing_ok=True)
+            raise
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+        thumb_path = out_dir / "thumbs" / f"clip_{int(clip['index_num']) + 1:03d}.png"
+        thumb = _make_thumb(sysinfo.ffmpeg, target, thumb_path, clip_dur)
+        self.db.update_clip(
+            clip["id"],
+            status="ready",
+            mp4_path=str(target),
+            thumb_path=thumb or clip.get("thumb_path", ""),
+            error_text="",
+        )
+        return target
+
+    def get_batch_rerender_status(self, project_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            st = self._batch_rerender_jobs.get(project_id)
+            return dict(st) if st is not None else None
+
+    def cancel_batch_rerender(self, project_id: str) -> bool:
+        with self._lock:
+            ev = self._batch_rerender_cancels.get(project_id)
+            renderer = self._batch_rerender_renderers.get(project_id)
+            st = self._batch_rerender_jobs.get(project_id)
+            if ev is None or st is None or st.get("status") not in ("queued", "running", "restoring"):
+                return False
+            ev.set()
+            st["cancelled"] = True
+            st["stage"] = "Отмена перерендера…"
+        if renderer is not None:
+            renderer.terminate_all()
+        return True
+
+    def start_batch_rerender(
+        self,
+        project_id: str,
+        *,
+        clip_ids: list[str] | None = None,
+        overrides: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        proj = self.db.get_project(project_id)
+        if not proj:
+            raise KeyError("Проект не найден")
+        all_clips = self.db.list_clips(project_id)
+        if clip_ids:
+            wanted = {str(cid) for cid in clip_ids}
+            clips = [c for c in all_clips if str(c["id"]) in wanted]
+        else:
+            clips = list(all_clips)
+        if not clips:
+            raise ValueError("В проекте нет клипов для перерендера")
+
+        src_raw = str(proj.get("source_url_or_path") or "").strip()
+        is_url = src_raw.lower().startswith(("http://", "https://"))
+        if not is_url:
+            has_local = (
+                (proj.get("source_media_path") and Path(str(proj["source_media_path"])).is_file())
+                or (src_raw and Path(src_raw).is_file())
+            )
+            if not has_local:
+                raise FileNotFoundError(f"Исходный локальный файл не найден на диске: {src_raw or proj.get('source_media_path')}")
+
+        clean_ov = {k: v for k, v in (overrides or {}).items() if v is not None}
+        if clean_ov:
+            merged_cfg = dict(proj.get("config") or {})
+            merged_cfg.update(clean_ov)
+            self.db.update_project(project_id, config=merged_cfg)
+
+        with self._lock:
+            cur = self._batch_rerender_jobs.get(project_id)
+            if cur and cur.get("status") in ("queued", "running", "restoring"):
+                raise RuntimeError("Пакетный перерендер этого проекта уже выполняется")
+            ev = threading.Event()
+            renderer = Renderer()
+            state: dict[str, Any] = {
+                "job_type": "batch_rerender",
+                "project_id": project_id,
+                "status": "running",
+                "done": 0,
+                "total": len(clips),
+                "errors": 0,
+                "progress": 0.0,
+                "stage": f"Перерендер клипа 1 из {len(clips)}…",
+                "cancelled": False,
+                "error_text": "",
+            }
+            self._batch_rerender_jobs[project_id] = state
+            self._batch_rerender_cancels[project_id] = ev
+            self._batch_rerender_renderers[project_id] = renderer
+
+        t = threading.Thread(
+            target=self._run_batch_rerender,
+            args=(project_id, [str(c["id"]) for c in clips], clean_ov, ev, renderer),
+            daemon=True,
+            name=f"batch-rerender-{project_id[:8]}",
+        )
+        t.start()
+        return dict(state)
+
+    def _run_batch_rerender(
+        self,
+        project_id: str,
+        clip_ids: list[str],
+        overrides: dict[str, Any],
+        ev: threading.Event,
+        renderer: Renderer,
+    ) -> None:
+        total = len(clip_ids)
+        done = 0
+        errors = 0
+        try:
+            proj = self.db.get_project(project_id)
+            if not proj:
+                raise RuntimeError("Проект удалён")
+            sysinfo = check_system()
+
+            def _set_stage(msg: str, status: str = "running") -> None:
+                with self._lock:
+                    st = self._batch_rerender_jobs.get(project_id)
+                    if st:
+                        st["stage"] = msg
+                        st["status"] = status
+
+            src_media = self._resolve_or_restore_project_source(
+                proj,
+                sysinfo,
+                cancel_event=ev,
+                status_cb=lambda m: _set_stage(m, status="restoring"),
+            )
+            proj = self.db.get_project(project_id) or proj
+
+            for idx, cid in enumerate(clip_ids, start=1):
+                if ev.is_set():
+                    break
+                clip = self.db.get_clip(cid)
+                if not clip:
+                    continue
+                with self._lock:
+                    st = self._batch_rerender_jobs.get(project_id)
+                    if st:
+                        st["status"] = "running"
+                        st["stage"] = f"Перерендер клипа {idx} из {total}…"
+                        st["progress"] = round((idx - 1) / max(1, total), 4)
+                try:
+                    self._rerender_single_clip_atomic(
+                        proj,
+                        clip,
+                        src_media,
+                        sysinfo,
+                        config_overrides=overrides,
+                        cancel_event=ev,
+                        renderer=renderer,
+                    )
+                    done += 1
+                except CancelledError:
+                    break
+                except Exception as exc:
+                    errors += 1
+                    log.exception("Ошибка пакетного перерендера клипа %s (%s)", cid, project_id)
+                    self._append_log(project_id, f"Клип {idx}/{total} — ошибка: {exc}")
+                with self._lock:
+                    st = self._batch_rerender_jobs.get(project_id)
+                    if st:
+                        st["done"] = done
+                        st["errors"] = errors
+                        st["progress"] = round(idx / max(1, total), 4)
+
+            with self._lock:
+                st = self._batch_rerender_jobs.get(project_id)
+                if st:
+                    if ev.is_set():
+                        st["status"] = "cancelled"
+                        st["stage"] = f"Отменено (обновлено: {done} из {total})"
+                    elif errors > 0 and done == 0:
+                        st["status"] = "error"
+                        st["stage"] = f"Ошибка: 0 из {total} (ошибок: {errors})"
+                    else:
+                        st["status"] = "done"
+                        st["progress"] = 1.0
+                        st["stage"] = (
+                            f"Готово: {done} из {total}, ошибок: {errors}"
+                            if errors
+                            else f"Готово: {done} из {total}"
+                        )
+        except Exception as exc:
+            log.exception("Сбой пакетного перерендера проекта %s", project_id)
+            with self._lock:
+                st = self._batch_rerender_jobs.get(project_id)
+                if st:
+                    st["status"] = "cancelled" if ev.is_set() else "error"
+                    st["error_text"] = str(exc)[:400]
+                    st["stage"] = f"Ошибка перерендера: {str(exc)[:180]}"
+        finally:
+            with self._lock:
+                self._batch_rerender_renderers.pop(project_id, None)

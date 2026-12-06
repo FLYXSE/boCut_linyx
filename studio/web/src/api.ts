@@ -3,8 +3,10 @@ import type {
   AudioTrackInfo,
   BannerAsset,
   BatchReelsJob,
+  BatchRerenderStatus,
   BlockingJobInfo,
   BotExportJob,
+  CacheStats,
   Clip,
   ClipEditorData,
   HealthInfo,
@@ -199,11 +201,42 @@ export const api = {
       project: Project;
       clips: Clip[];
       logs?: string[];
+      batch_rerender?: BatchRerenderStatus | null;
       queue_position?: number | null;
       queue_total?: number;
       blocking_job?: BlockingJobInfo | null;
       queued_jobs?: QueuedJobSummary[];
     }>(`/api/projects/${id}`),
+  rerenderAllClips: (
+    projectId: string,
+    clipIds?: string[] | null,
+    overrides?: Partial<StudioConfig>
+  ) =>
+    req<{ ok: boolean; batch: BatchRerenderStatus }>(
+      `/api/projects/${encodeURIComponent(projectId)}/rerender-all`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          clip_ids: clipIds && clipIds.length > 0 ? clipIds : null,
+          overrides: overrides || {},
+        }),
+      }
+    ),
+  getRerenderAllStatus: (projectId: string) =>
+    req<{ batch: BatchRerenderStatus | null }>(
+      `/api/projects/${encodeURIComponent(projectId)}/rerender-all/status`
+    ),
+  cancelRerenderAll: (projectId: string) =>
+    req<{ ok: boolean; cancelled: boolean; batch: BatchRerenderStatus | null }>(
+      `/api/projects/${encodeURIComponent(projectId)}/rerender-all/cancel`,
+      { method: "POST" }
+    ),
+  getCacheStats: () => req<CacheStats>("/api/cache/stats"),
+  clearSourceCache: () =>
+    req<{ ok: boolean; cleared_count: number; freed_bytes: number; stats: CacheStats }>(
+      "/api/cache/clear",
+      { method: "POST" }
+    ),
   renameProject: (id: string, title: string) =>
     req<{ project: Project }>(`/api/projects/${id}`, {
       method: "PATCH",

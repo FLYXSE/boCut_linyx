@@ -12,7 +12,7 @@ import { type NavTab, SidebarConfig } from "./components/SidebarConfig";
 import { StreamersView } from "./components/StreamersView";
 import { WebcamPickerModal } from "./components/WebcamPickerModal";
 import { WysiwygPreview } from "./components/WysiwygPreview";
-import type { AssetsInfo, AudioTrackInfo, Clip, HealthInfo, Preset, Project, QueuedJobSummary, StudioConfig } from "./types";
+import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, HealthInfo, Preset, Project, QueuedJobSummary, StudioConfig } from "./types";
 
 const FALLBACK_CONFIG: StudioConfig = {
   source_mode: "video",
@@ -90,6 +90,7 @@ export default function App() {
   const [testRenderError, setTestRenderError] = useState("");
   const [audioTracks, setAudioTracks] = useState<AudioTrackInfo[]>([]);
   const [audioTracksLoading, setAudioTracksLoading] = useState(false);
+  const [batchRerender, setBatchRerender] = useState<BatchRerenderStatus | null>(null);
   const [sessionReady, setSessionReady] = useState(false);
   const initialBootPickedRef = useRef(false);
 
@@ -150,6 +151,7 @@ export default function App() {
             setActiveProject(detail.project);
             setClips(detail.clips);
             setProjectLogs(detail.logs || []);
+            setBatchRerender(detail.batch_rerender || null);
             if (detail.queued_jobs) setQueuedJobs(detail.queued_jobs);
             setSource(detail.project.source_url_or_path);
           } catch {
@@ -171,10 +173,11 @@ export default function App() {
   // Polling каждые 1.2 с, пока проект или один из клипов в рендере (или есть очередь)
   const shouldPoll = useMemo(() => {
     if (queuedJobs.length > 0) return true;
+    if (batchRerender && (batchRerender.status === "running" || batchRerender.status === "restoring")) return true;
     if (!activeProject) return false;
     if (activeProject.status === "queued" || activeProject.status === "running") return true;
     return clips.some((c) => c.status === "rendering" || c.status === "pending");
-  }, [activeProject, clips, queuedJobs.length]);
+  }, [activeProject, clips, queuedJobs.length, batchRerender]);
 
   useEffect(() => {
     if (!shouldPoll) return;
@@ -185,6 +188,7 @@ export default function App() {
           setActiveProject(res.project);
           setClips(res.clips);
           if (res.logs) setProjectLogs(res.logs);
+          setBatchRerender(res.batch_rerender || null);
           if (res.queued_jobs) setQueuedJobs(res.queued_jobs);
           if (res.project.config?.webcam_locked && !config.webcam_locked && res.project.config?.webcam_region) {
             patchConfig({
@@ -631,6 +635,27 @@ export default function App() {
                 const msg = e instanceof Error ? e.message : String(e);
                 setErrorMsg(msg);
                 window.alert(msg);
+              }
+            }}
+            batchRerender={batchRerender}
+            assets={assets}
+            onBatchRerender={async (projectId, clipIds, overrides) => {
+              setErrorMsg("");
+              try {
+                const res = await api.rerenderAllClips(projectId, clipIds, overrides);
+                setBatchRerender(res.batch);
+              } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                setErrorMsg(msg);
+                window.alert(msg);
+              }
+            }}
+            onCancelBatchRerender={async (projectId) => {
+              try {
+                const res = await api.cancelRerenderAll(projectId);
+                if (res.batch) setBatchRerender(res.batch);
+              } catch (e) {
+                setErrorMsg(e instanceof Error ? e.message : String(e));
               }
             }}
             onPublishClip={handlePublishClip}

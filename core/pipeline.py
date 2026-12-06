@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 from typing import Callable
 
-from core import ai, local_analyze, paths, runtime, splitter
+from core import ai, local_analyze, paths, runtime, source_cache, splitter
 from core.downloader import (download_audio, download_sections, download_video,
                              probe_media_metadata)
 from core.processor import (BannerSettings, Renderer, SplitSettings, detect_letterbox_crop,
@@ -195,8 +195,21 @@ def run_job(
             unregister_process=unregister_process,
             max_quality=config.max_quality,
         )
-        temp_files.append(video_path)
-        _emit_cp(downloaded=True, media_path=str(video_path), effective_source_mode=effective_source_mode)
+        cache_key = source_cache.canonical_source_key(src)
+        try:
+            in_cache = video_path.resolve(strict=False).is_relative_to(
+                source_cache.source_cache_dir().resolve(strict=False)
+            )
+        except OSError:
+            in_cache = False
+        if not in_cache:
+            temp_files.append(video_path)
+        _emit_cp(
+            downloaded=True,
+            media_path=str(video_path),
+            source_cache_key=cache_key,
+            effective_source_mode=effective_source_mode,
+        )
         log(f"Видео сохранено: {video_path}")
     else:
         video_path = Path(src)
@@ -257,25 +270,57 @@ def run_job(
             log(f"Чекпоинт: транскрибация загружена ({len(words)} слов), пропускаю Whisper")
             on_progress("Транскрибация загружена из чекпоинта", 0.5)
         else:
-            if config.ram_warning and config.sub_model == "large-v3":
-                log(f"⚠️ {config.ram_warning} Модель large-v3 может вызвать нехватку памяти.")
-            on_progress("Транскрибация речи…", 0.25)
-            words = transcribe_words(
-                whisper_src, config.sub_model, config.sub_lang,
-                log=log, cancel_event=cancel_event, duration=duration,
-                progress=lambda msg, f: on_progress(msg, 0.25 + f * 0.25),
-                device=config.whisper_device,
-                compute_type=config.whisper_compute,
-                cpu_threads=config.whisper_threads,
+            cached_words_data = None
+            cache_key_tr = (
+                str(cp.get("source_cache_key") or "").strip()
+                or (source_cache.canonical_source_key(src) if config.is_url else "")
             )
-            events = phrases_to_events(group_words(words))
-            tpath = job_temp / "transcript.json"
-            words_payload = [
-                {"word": w.text, "start": round(w.start, 3), "end": round(w.end, 3)}
-                for w in words
-            ]
-            tpath.write_text(json.dumps(words_payload, ensure_ascii=False), encoding="utf-8")
-            _emit_cp(transcribed=True, transcript_path=str(tpath), words=words_payload)
+            if config.is_url and effective_source_mode != "stream" and cache_key_tr:
+                cached_words_data = source_cache.load_cached_transcript(
+                    cache_key_tr, config.sub_model, config.sub_lang
+                )
+            if isinstance(cached_words_data, list):
+                words = [
+                    Word(
+                        float(w["start"]),
+                        float(w["end"]),
+                        str(w["word"]),
+                        hidden=bool(w.get("hidden")),
+                        censored=bool(w.get("censored")),
+                    )
+                    for w in cached_words_data
+                    if isinstance(w, dict) and str(w.get("word") or "").strip()
+                ]
+                events = phrases_to_events(group_words(words))
+                tpath = job_temp / "transcript.json"
+                tpath.write_text(json.dumps(cached_words_data, ensure_ascii=False), encoding="utf-8")
+                _emit_cp(transcribed=True, transcript_path=str(tpath), words=cached_words_data)
+                log(f"Транскрипция найдена в кэше — распознавание пропущено ({len(words)} слов)")
+                on_progress("Транскрипция загружена из кэша", 0.5)
+            else:
+                if config.ram_warning and config.sub_model == "large-v3":
+                    log(f"⚠️ {config.ram_warning} Модель large-v3 может вызвать нехватку памяти.")
+                on_progress("Транскрибация речи…", 0.25)
+                words = transcribe_words(
+                    whisper_src, config.sub_model, config.sub_lang,
+                    log=log, cancel_event=cancel_event, duration=duration,
+                    progress=lambda msg, f: on_progress(msg, 0.25 + f * 0.25),
+                    device=config.whisper_device,
+                    compute_type=config.whisper_compute,
+                    cpu_threads=config.whisper_threads,
+                )
+                events = phrases_to_events(group_words(words))
+                tpath = job_temp / "transcript.json"
+                words_payload = [
+                    {"word": w.text, "start": round(w.start, 3), "end": round(w.end, 3)}
+                    for w in words
+                ]
+                tpath.write_text(json.dumps(words_payload, ensure_ascii=False), encoding="utf-8")
+                if config.is_url and effective_source_mode != "stream" and cache_key_tr:
+                    source_cache.save_cached_transcript(
+                        cache_key_tr, config.sub_model, config.sub_lang, words_payload
+                    )
+                _emit_cp(transcribed=True, transcript_path=str(tpath), words=words_payload)
 
     titles: list[tuple[str, float | None]] = []
     badges: list[str] = []

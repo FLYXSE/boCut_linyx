@@ -195,6 +195,28 @@ export interface Clip {
   banner_window: [number, number] | null;
   published?: PublishRecord[];
   error_text: string;
+  updated_at?: string;
+}
+
+export interface BatchRerenderStatus {
+  job_type: "batch_rerender";
+  project_id: string;
+  status: "queued" | "running" | "restoring" | "done" | "cancelled" | "error";
+  done: number;
+  total: number;
+  errors: number;
+  progress: number;
+  stage: string;
+  cancelled: boolean;
+  error_text: string;
+}
+
+export interface CacheStats {
+  total_bytes: number;
+  count: number;
+  path: string;
+  max_gb: number;
+  ttl_days: number;
 }
 
 export interface Preset {
@@ -327,6 +349,8 @@ export interface StudioSettings {
   YTDLP_COOKIES_FILE: string;
   YTDLP_MAX_QUALITY?: "720p" | "1080p" | "max";
   YTDLP_AUTO_VOD_MINUTES?: string;
+  SOURCE_CACHE_MAX_GB?: string;
+  SOURCE_CACHE_TTL_DAYS?: string;
   PERFORMANCE_MODE: "auto" | "balanced" | "quiet" | "max";
 }
 

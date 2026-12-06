@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, ChevronDown, Cpu, Eye, EyeOff, FolderUp, KeyRound, Loader2, LogOut, Play, RefreshCw, Save, Send, Square } from "lucide-react";
+import { CheckCircle2, ChevronDown, Cpu, Eye, EyeOff, FolderUp, HardDrive, KeyRound, Loader2, LogOut, Play, RefreshCw, Save, Send, Square, Trash2 } from "lucide-react";
 import { api, nativePickFile, nativePickFolder } from "../api";
-import type { HealthInfo, StudioSettings, ZernioAccount } from "../types";
+import type { CacheStats, HealthInfo, StudioSettings, ZernioAccount } from "../types";
 import { HelpTip } from "./HelpTip";
 
 interface Props {
@@ -37,11 +37,15 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
   const [llmTesting, setLlmTesting] = useState(false);
   const [llmTestMsg, setLlmTestMsg] = useState("");
   const [llmTestErr, setLlmTestErr] = useState("");
+  const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
+  const [cacheBusy, setCacheBusy] = useState(false);
+  const [cacheMsg, setCacheMsg] = useState("");
 
   const load = async () => {
     try {
-      const res = await api.getSettings();
+      const [res, st] = await Promise.all([api.getSettings(), api.getCacheStats().catch(() => null)]);
       setForm(res.settings);
+      if (st) setCacheStats(st);
     } catch (e) {
       setErrMsg((e as Error).message);
     }
@@ -102,6 +106,8 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
         ZERNIO_API_KEY: form.ZERNIO_API_KEY,
         STORAGE_ROOT: form.STORAGE_ROOT,
         OUTPUT_DIR: form.OUTPUT_DIR,
+        SOURCE_CACHE_MAX_GB: form.SOURCE_CACHE_MAX_GB ?? "20",
+        SOURCE_CACHE_TTL_DAYS: form.SOURCE_CACHE_TTL_DAYS ?? "7",
         YTDLP_COOKIES_BROWSER: form.YTDLP_COOKIES_BROWSER,
         YTDLP_COOKIES_FILE: form.YTDLP_COOKIES_FILE,
         YTDLP_MAX_QUALITY: form.YTDLP_MAX_QUALITY || "1080p",
@@ -935,6 +941,82 @@ export const SettingsView: React.FC<Props> = ({ health, onHealthRefresh }) => {
               />
             </div>
           </div>
+        </section>
+
+        <section className="rounded-2xl bg-[#151821] border border-[#232838] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <HardDrive className="w-4 h-4 text-violet-400" />
+              Кэш исходных видео
+            </h2>
+            <button
+              type="button"
+              disabled={cacheBusy}
+              onClick={async () => {
+                if (!window.confirm("Очистить кэш скачанных исходников? Активные задачи не будут затронуты.")) {
+                  return;
+                }
+                setCacheBusy(true);
+                setCacheMsg("");
+                try {
+                  const res = await api.clearSourceCache();
+                  setCacheStats(res.stats);
+                  const freedGb = (res.freed_bytes / (1024 ** 3)).toFixed(2);
+                  setCacheMsg(`Очищено записей: ${res.cleared_count} (освобождено ${freedGb} ГБ)`);
+                } catch (e) {
+                  setErrMsg((e as Error).message);
+                } finally {
+                  setCacheBusy(false);
+                }
+              }}
+              className="px-3 py-1.5 rounded-lg bg-red-950/40 hover:bg-red-900/50 border border-red-800/40 text-xs text-red-200 inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {cacheBusy ? "Очистка…" : "Очистить кэш"}
+            </button>
+          </div>
+          <div className="text-xs text-slate-300 flex flex-wrap items-center gap-3">
+            <span>
+              Занято:{" "}
+              <strong>{((cacheStats?.total_bytes ?? 0) / (1024 ** 3)).toFixed(2)} ГБ</strong>{" "}
+              из {form.SOURCE_CACHE_MAX_GB ?? cacheStats?.max_gb ?? 20} ГБ, файлов:{" "}
+              <strong>{cacheStats?.count ?? 0}</strong>
+            </span>
+            {cacheStats?.path && (
+              <span className="text-[11px] text-slate-500 truncate max-w-full" title={cacheStats.path}>
+                ({cacheStats.path})
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                Максимум кэша, ГБ (0 = без лимита)
+              </label>
+              <input
+                type="number"
+                min={0}
+                step={1}
+                value={form.SOURCE_CACHE_MAX_GB ?? "20"}
+                onChange={(e) => updateField("SOURCE_CACHE_MAX_GB", e.target.value)}
+                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                Хранить дней (0 = бессрочно)
+              </label>
+              <input
+                type="number"
+                min={0}
+                step={1}
+                value={form.SOURCE_CACHE_TTL_DAYS ?? "7"}
+                onChange={(e) => updateField("SOURCE_CACHE_TTL_DAYS", e.target.value)}
+                className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-3 py-2 text-xs text-slate-100"
+              />
+            </div>
+          </div>
+          {cacheMsg && <div className="text-xs text-emerald-400">{cacheMsg}</div>}
         </section>
 
         {errMsg && (

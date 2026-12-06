@@ -127,9 +127,13 @@ class StudioDB:
                 conn.execute("ALTER TABLE projects ADD COLUMN checkpoint_json TEXT NOT NULL DEFAULT '{}'")
             if "queue_order" not in p_cols:
                 conn.execute("ALTER TABLE projects ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0")
+            if "source_cache_key" not in p_cols:
+                conn.execute("ALTER TABLE projects ADD COLUMN source_cache_key TEXT NOT NULL DEFAULT ''")
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(clips)").fetchall()}
             if "published_json" not in cols:
                 conn.execute("ALTER TABLE clips ADD COLUMN published_json TEXT NOT NULL DEFAULT '[]'")
+            if "updated_at" not in cols:
+                conn.execute("ALTER TABLE clips ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS tg_projects (
@@ -190,6 +194,7 @@ class StudioDB:
             "source_url_or_path": row["source_url_or_path"],
             "source_mode": row["source_mode"],
             "source_media_path": row["source_media_path"],
+            "source_cache_key": row["source_cache_key"] if "source_cache_key" in keys else "",
             "output_dir": row["output_dir"] if "output_dir" in keys else "",
             "status": row["status"],
             "stage": row["stage"],
@@ -199,6 +204,7 @@ class StudioDB:
             "queue_order": int(row["queue_order"] or 0) if "queue_order" in keys else 0,
             "error_text": row["error_text"],
             "created_at": row["created_at"],
+            "updated_at": (row["updated_at"] if "updated_at" in row.keys() and row["updated_at"] else row["created_at"]),
         }
 
     @staticmethod
@@ -225,6 +231,7 @@ class StudioDB:
             "published": _loads(row["published_json"], []) if "published_json" in row.keys() else [],
             "error_text": row["error_text"],
             "created_at": row["created_at"],
+            "updated_at": (row["updated_at"] if "updated_at" in row.keys() and row["updated_at"] else row["created_at"]),
         }
 
     @staticmethod
@@ -288,7 +295,8 @@ class StudioDB:
 
     def update_project(self, project_id: str, **fields) -> dict | None:
         allowed = {
-            "title", "source_media_path", "output_dir", "status", "stage", "progress", "error_text", "queue_order",
+            "title", "source_media_path", "source_cache_key", "output_dir",
+            "status", "stage", "progress", "error_text", "queue_order",
         }
         sets: list[str] = []
         vals: list[Any] = []
@@ -457,6 +465,8 @@ class StudioDB:
                 vals.append(v)
         if not sets:
             return self.get_clip(clip_id)
+        sets.append("updated_at = ?")
+        vals.append(_now_iso())
         vals.append(clip_id)
         with self._tx() as conn:
             conn.execute(f"UPDATE clips SET {', '.join(sets)} WHERE id = ?", vals)

@@ -279,6 +279,8 @@ _PLAIN_KEYS = (
     "YTDLP_COOKIES_FILE",
     "YTDLP_MAX_QUALITY",
     "YTDLP_AUTO_VOD_MINUTES",
+    "SOURCE_CACHE_MAX_GB",
+    "SOURCE_CACHE_TTL_DAYS",
     "PERFORMANCE_MODE",
     "ONBOARDING_DONE",
 )
@@ -313,6 +315,10 @@ def get_masked_settings(env_path: Path | None = None) -> dict[str, Any]:
         out["YTDLP_MAX_QUALITY"] = "1080p"
     if out["YTDLP_AUTO_VOD_MINUTES"] == "":
         out["YTDLP_AUTO_VOD_MINUTES"] = "25"
+    if out["SOURCE_CACHE_MAX_GB"] == "":
+        out["SOURCE_CACHE_MAX_GB"] = "20"
+    if out["SOURCE_CACHE_TTL_DAYS"] == "":
+        out["SOURCE_CACHE_TTL_DAYS"] = "7"
 
     extra_secrets = [k for k in env_map if is_secret_field(k) and k not in _SECRET_KEYS]
     for key in (*_SECRET_KEYS, *extra_secrets):

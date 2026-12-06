@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from core import ai, downloader, hardware, paths, publisher, retention_bg, runtime, splitter, webcam_detect, youtube_auth
+from core import ai, downloader, hardware, paths, publisher, retention_bg, runtime, source_cache, splitter, webcam_detect, youtube_auth
 from core.transcriber import KARAOKE_ACCENTS, SUBTITLE_FONTS
 from studio.server import auth as server_auth
 from studio.server import scheduler, streamers
@@ -55,6 +55,11 @@ class ResumeReq(BaseModel):
 
 class OpenFolderReq(BaseModel):
     path: str | None = None
+
+
+class BatchRerenderReq(BaseModel):
+    clip_ids: list[str] | None = None
+    overrides: dict[str, Any] = Field(default_factory=dict)
 
 
 class ClipRerenderReq(BaseModel):
@@ -185,6 +190,11 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        try:
+            active_keys = manager.active_source_cache_keys() if hasattr(manager, "active_source_cache_keys") else set()
+            source_cache.cleanup_source_cache(active_keys=active_keys if isinstance(active_keys, set) else set())
+        except Exception:
+            pass
         poller.start()
         try:
             yield
@@ -479,15 +489,55 @@ def create_app(
         logs = raw_logs if isinstance(raw_logs, list) else []
         snap = _queue_snapshot()
         enriched = _enrich_proj(proj, snap)
+        raw_batch = manager.get_batch_rerender_status(project_id) if hasattr(manager, "get_batch_rerender_status") else None
+        batch_rerender = raw_batch if isinstance(raw_batch, dict) else None
         return {
             "project": enriched,
             "clips": studio_db.list_clips(project_id),
             "logs": logs,
+            "batch_rerender": batch_rerender,
             "queue_position": enriched.get("queue_position"),
             "queue_total": snap["queue_total"],
             "blocking_job": snap["blocking_job"],
             "queued_jobs": snap["queued_jobs"],
         }
+
+    @app.post("/api/projects/{project_id}/rerender-all")
+    def rerender_all_clips(project_id: str, req: BatchRerenderReq | None = Body(default=None)) -> dict:
+        if not studio_db.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        clip_ids = req.clip_ids if req is not None else None
+        overrides = req.overrides if req is not None else {}
+        try:
+            batch = manager.start_batch_rerender(
+                project_id,
+                clip_ids=clip_ids,
+                overrides=overrides,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return {"ok": True, "batch": batch}
+
+    @app.get("/api/projects/{project_id}/rerender-all/status")
+    def rerender_all_status(project_id: str) -> dict:
+        if not studio_db.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        st = manager.get_batch_rerender_status(project_id) if hasattr(manager, "get_batch_rerender_status") else None
+        return {"batch": st if isinstance(st, dict) else None}
+
+    @app.post("/api/projects/{project_id}/rerender-all/cancel")
+    def cancel_rerender_all(project_id: str) -> dict:
+        if not studio_db.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        cancelled = manager.cancel_batch_rerender(project_id) if hasattr(manager, "cancel_batch_rerender") else False
+        st = manager.get_batch_rerender_status(project_id) if hasattr(manager, "get_batch_rerender_status") else None
+        return {"ok": True, "cancelled": bool(cancelled), "batch": st if isinstance(st, dict) else None}
 
     @app.post("/api/jobs/{project_id}/cancel")
     @app.post("/api/projects/{project_id}/cancel")
@@ -513,6 +563,7 @@ def create_app(
             paths.STORAGE_ROOT,
             paths.OUTPUT_DIR,
             paths.projects_root_dir(),
+            source_cache.source_cache_dir(),
             studio_db.db_path.parent,
         ]
 
@@ -1310,6 +1361,16 @@ def create_app(
         bdir.mkdir(parents=True, exist_ok=True)
         norm_path = runtime.open_folder_native(bdir)
         return {"ok": True, "folder": norm_path, "opened_path": norm_path}
+
+    @app.get("/api/cache/stats")
+    def cache_stats() -> dict:
+        return source_cache.get_cache_stats()
+
+    @app.post("/api/cache/clear")
+    def cache_clear() -> dict:
+        active_keys = manager.active_source_cache_keys() if hasattr(manager, "active_source_cache_keys") else set()
+        res = source_cache.clear_source_cache(active_keys=active_keys if isinstance(active_keys, set) else set())
+        return {"ok": True, **res, "stats": source_cache.get_cache_stats()}
 
     @app.get("/api/assets")
     def list_assets() -> dict:

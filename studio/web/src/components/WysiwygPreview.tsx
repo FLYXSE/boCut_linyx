@@ -38,7 +38,7 @@ export const WysiwygPreview: React.FC<Props> = ({
   const videoSrc =
     previewUrl ||
     (selectedClip?.status === "ready" && selectedClip.mp4_path
-      ? `/api/media/clip/${selectedClip.id}?v=${encodeURIComponent(selectedClip.mp4_path)}`
+      ? `/api/media/clip/${selectedClip.id}?v=${encodeURIComponent(selectedClip.updated_at || selectedClip.mp4_path)}`
       : null);
 
   useEffect(() => {

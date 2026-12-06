@@ -25,7 +25,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api, isYoutubeAuthError } from "../api";
-import type { AudioTrackInfo, Clip, Project, QueuedJobSummary, StudioConfig } from "../types";
+import type { AssetsInfo, AudioTrackInfo, BatchRerenderStatus, Clip, Project, QueuedJobSummary, StudioConfig } from "../types";
 import { HelpTip } from "./HelpTip";
 
 interface Props {
@@ -63,6 +63,10 @@ interface Props {
   audioTracksLoading?: boolean;
   onYoutubeLoggedIn?: () => void;
   errorMsg: string;
+  batchRerender?: BatchRerenderStatus | null;
+  assets?: AssetsInfo | null;
+  onBatchRerender?: (projectId: string, clipIds: string[] | null, overrides: Partial<StudioConfig>) => Promise<void>;
+  onCancelBatchRerender?: (projectId: string) => Promise<void>;
 }
 
 const STAGES = ["Загрузка", "Речь", "Моменты", "Рендер"];
@@ -146,6 +150,10 @@ export const ClipsGrid: React.FC<Props> = ({
   audioTracksLoading = false,
   onYoutubeLoggedIn,
   errorMsg,
+  batchRerender,
+  assets,
+  onBatchRerender,
+  onCancelBatchRerender,
 }) => {
   const isActive =
     project?.status === "queued" ||
@@ -171,6 +179,9 @@ export const ClipsGrid: React.FC<Props> = ({
   const [ytAuthErr, setYtAuthErr] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [renameVal, setRenameVal] = useState("");
+  const [rerenderModalOpen, setRerenderModalOpen] = useState(false);
+  const [rrCfg, setRrCfg] = useState<Partial<StudioConfig>>({});
+  const [rrSubmitting, setRrSubmitting] = useState(false);
   const [lowSpeedWarning, setLowSpeedWarning] = useState(false);
   const lowSpeedSinceRef = useRef<number | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
@@ -639,7 +650,66 @@ export const ClipsGrid: React.FC<Props> = ({
                   Папка
                 </button>
               )}
+              {clips.length > 0 && onBatchRerender && (
+                <button
+                  type="button"
+                  disabled={
+                    batchRerender?.project_id === project.id &&
+                    (batchRerender.status === "running" || batchRerender.status === "restoring")
+                  }
+                  onClick={() => {
+                    setRrCfg({
+                      crop_mode: project.config?.crop_mode ?? config.crop_mode,
+                      sub_style: project.config?.sub_style ?? config.sub_style,
+                      sub_accent: project.config?.sub_accent ?? config.sub_accent,
+                      sub_caps: project.config?.sub_caps ?? config.sub_caps,
+                      banner_file: project.config?.banner_file ?? config.banner_file,
+                      banner_mode: project.config?.banner_mode ?? config.banner_mode,
+                      retention_preset: project.config?.retention_preset ?? config.retention_preset,
+                    });
+                    setRerenderModalOpen(true);
+                  }}
+                  className="text-[11px] px-2 py-1 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 border border-violet-500/40 text-violet-200 inline-flex items-center gap-1 shrink-0 disabled:opacity-45"
+                  title="Перерендерить клипы с новыми настройками"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  {selectedBatchIds.length > 0
+                    ? `Перерендерить выбранные (${selectedBatchIds.length})`
+                    : "Перерендерить все"}
+                </button>
+              )}
             </div>
+            {batchRerender && batchRerender.project_id === project.id && (
+              <div className="rounded-lg bg-[#0D0F14] border border-[#232838] px-3 py-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-200 font-medium truncate">
+                    {batchRerender.stage} ({batchRerender.done}/{batchRerender.total})
+                  </span>
+                  {(batchRerender.status === "running" || batchRerender.status === "restoring") &&
+                    onCancelBatchRerender && (
+                      <button
+                        type="button"
+                        onClick={() => onCancelBatchRerender(project.id)}
+                        className="px-2 py-0.5 rounded bg-red-950/50 hover:bg-red-900/60 border border-red-800/40 text-red-200 text-[10px] font-medium shrink-0"
+                      >
+                        Отменить
+                      </button>
+                    )}
+                </div>
+                <div className="h-1.5 rounded-full bg-[#1C2130] overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-300 ${
+                      batchRerender.status === "error"
+                        ? "bg-red-500"
+                        : batchRerender.status === "done"
+                        ? "bg-emerald-500"
+                        : "bg-violet-500"
+                    }`}
+                    style={{ width: `${Math.round((batchRerender.progress || 0) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            )}
             <div className="grid grid-cols-4 gap-1.5">
               {STAGES.map((label, i) => {
                 const done = project.status === "ready" || stageIdx > i;
@@ -1032,7 +1102,7 @@ export const ClipsGrid: React.FC<Props> = ({
                   <div className="relative aspect-video bg-[#0D0F14] overflow-hidden">
                     {clip.thumb_path ? (
                       <img
-                        src={`/api/media/thumb/${clip.id}?v=${encodeURIComponent(clip.mp4_path)}`}
+                        src={`/api/media/thumb/${clip.id}?v=${encodeURIComponent(clip.updated_at || clip.mp4_path)}`}
                         alt={clip.title}
                         className="w-full h-full object-cover"
                       />
@@ -1178,6 +1248,121 @@ export const ClipsGrid: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {rerenderModalOpen && project && onBatchRerender && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          onClick={() => setRerenderModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#151821] border border-[#232838] p-4 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-white">
+                {selectedBatchIds.length > 0
+                  ? `Перерендерить выбранные (${selectedBatchIds.length})`
+                  : `Перерендерить все клипы (${clips.length})`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRerenderModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Кроп</label>
+                <select
+                  value={rrCfg.crop_mode || "blur"}
+                  onChange={(e) => setRrCfg((p) => ({ ...p, crop_mode: e.target.value as StudioConfig["crop_mode"] }))}
+                  className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-2 py-1.5 text-slate-100"
+                >
+                  <option value="blur">Размытый фон</option>
+                  <option value="center">Центр 9:16</option>
+                  <option value="auto">Авто (лица)</option>
+                  <option value="split">Сплит (вебка)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Залипалка</label>
+                <select
+                  value={rrCfg.retention_preset || ""}
+                  onChange={(e) => setRrCfg((p) => ({ ...p, retention_preset: e.target.value }))}
+                  className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-2 py-1.5 text-slate-100"
+                >
+                  <option value="">Без залипалки</option>
+                  {(assets?.retention_presets || []).map((rp) => (
+                    <option key={rp.id} value={rp.id}>
+                      {rp.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Субтитры</label>
+                <select
+                  value={rrCfg.sub_style || "Выкл"}
+                  onChange={(e) => {
+                    setRrCfg((p) => ({ ...p, sub_style: e.target.value as StudioConfig["sub_style"] }));
+                  }}
+                  className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-2 py-1.5 text-slate-100"
+                >
+                  <option value="Выкл">Выкл</option>
+                  <option value="Караоке">Караоке</option>
+                  <option value="Фразы">Фразы</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Баннер</label>
+                <select
+                  value={rrCfg.banner_file || ""}
+                  onChange={(e) => setRrCfg((p) => ({ ...p, banner_file: e.target.value }))}
+                  className="w-full bg-[#0D0F14] border border-[#232838] rounded-lg px-2 py-1.5 text-slate-100"
+                >
+                  <option value="">Без баннера</option>
+                  {(assets?.banners || []).map((b) => (
+                    <option key={b.name} value={b.name}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setRerenderModalOpen(false)}
+                className="px-3 py-1.5 rounded-lg bg-[#1C2130] text-xs text-slate-300"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                disabled={rrSubmitting}
+                onClick={async () => {
+                  setRrSubmitting(true);
+                  try {
+                    await onBatchRerender(
+                      project.id,
+                      selectedBatchIds.length > 0 ? selectedBatchIds : null,
+                      rrCfg
+                    );
+                    setRerenderModalOpen(false);
+                  } finally {
+                    setRrSubmitting(false);
+                  }
+                }}
+                className="px-4 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                {rrSubmitting ? "Запуск…" : "Запустить перерендер"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 };
