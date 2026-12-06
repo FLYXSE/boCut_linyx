@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -139,7 +140,7 @@ class TestStorageLayoutAndOpenFolder(unittest.TestCase):
             )
             self.assertEqual(r_trav.status_code, 403)
 
-    def test_reveal_clip_uses_explorer_select_and_requires_token(self):
+    def test_reveal_clip_uses_native_win32_reveal_and_requires_token(self):
         with mock.patch.object(runtime, "app_dir", return_value=self.app_dir), \
                 mock.patch.dict(os.environ, {"STORAGE_ROOT": "", "OUTPUT_DIR": "", "BOCUT_DATA_DIR": ""}, clear=False):
             proj_dir = paths.allocate_project_dir("RevealProj")
@@ -161,15 +162,74 @@ class TestStorageLayoutAndOpenFolder(unittest.TestCase):
 
             self.assertEqual(self.anon_client.post(f"/api/clips/{clip['id']}/reveal").status_code, 401)
 
-            with mock.patch.object(studio_app.subprocess, "Popen") as popen_mock, \
-                    mock.patch.object(sys, "platform", "win32"):
+            with mock.patch.object(runtime, "reveal_file_native", return_value=os.path.normpath(str(mp4.resolve()))) as rev_mock, \
+                    mock.patch.object(subprocess, "Popen", side_effect=AssertionError("не должен вызывать explorer /select,")):
                 resp = self.auth_client.post(f"/api/clips/{clip['id']}/reveal")
 
             self.assertEqual(resp.status_code, 200, resp.text)
             expected = os.path.normpath(str(mp4.resolve()))
-            popen_mock.assert_called_once()
-            cmd = popen_mock.call_args[0][0]
-            self.assertEqual(cmd, ["explorer.exe", f"/select,{expected}"])
+            self.assertEqual(resp.json()["opened_path"], expected)
+            rev_mock.assert_called_once()
+
+    def test_legacy_project_relative_storage_path_with_spaces_parens_comma_cyrillic(self):
+        with mock.patch.object(runtime, "app_dir", return_value=self.app_dir), \
+                mock.patch.dict(os.environ, {"STORAGE_ROOT": "", "OUTPUT_DIR": "", "BOCUT_DATA_DIR": ""}, clear=False):
+            rel = Path("storage") / "output" / "studio_projects" / "Сериал (1), тест"
+            legacy_dir = self.data_dir / rel
+            legacy_dir.mkdir(parents=True)
+            (legacy_dir / "clip_001.mp4").write_bytes(b"mp4")
+            proj = self.db.create_project("Сериал (1), тест", "video.mp4", "local", {}, output_dir=str(rel))
+
+            opened_paths: list[str] = []
+            with mock.patch.object(os, "startfile", lambda p: opened_paths.append(p), create=True), \
+                    mock.patch.object(subprocess, "Popen", side_effect=AssertionError("не должен вызывать explorer.exe")), \
+                    mock.patch.object(sys, "platform", "win32"):
+                resp = self.auth_client.post(f"/api/projects/{proj['id']}/open-folder")
+
+            self.assertEqual(resp.status_code, 200, resp.text)
+            expected = os.path.normpath(str(legacy_dir.resolve()))
+            self.assertEqual(resp.json()["opened_path"], expected)
+            self.assertEqual(opened_paths, [expected])
+
+    def test_legacy_project_stale_output_dir_falls_back_to_clip_mp4_parent(self):
+        with mock.patch.object(runtime, "app_dir", return_value=self.app_dir), \
+                mock.patch.dict(os.environ, {"STORAGE_ROOT": "", "OUTPUT_DIR": "", "BOCUT_DATA_DIR": ""}, clear=False):
+            real_clips_dir = self.data_dir / "storage" / "output" / "studio_projects" / "OldProj"
+            real_clips_dir.mkdir(parents=True)
+            mp4 = real_clips_dir / "clip_001.mp4"
+            mp4.write_bytes(b"mp4")
+            stale_dir = self.data_dir / "projects" / "MissingOldProj"
+            proj = self.db.create_project("OldProj", "video.mp4", "local", {}, output_dir=str(stale_dir))
+            self.db.replace_project_clips(
+                proj["id"],
+                [{"index_num": 0, "title": "Clip 1", "start_sec": 0.0, "end_sec": 5.0, "mp4_path": str(mp4), "status": "ready"}],
+            )
+
+            opened_paths: list[str] = []
+            with mock.patch.object(os, "startfile", lambda p: opened_paths.append(p), create=True), \
+                    mock.patch.object(sys, "platform", "win32"):
+                resp = self.auth_client.post(f"/api/projects/{proj['id']}/open-folder")
+
+            self.assertEqual(resp.status_code, 200, resp.text)
+            expected = os.path.normpath(str(real_clips_dir.resolve()))
+            self.assertEqual(resp.json()["opened_path"], expected)
+            self.assertEqual(opened_paths, [expected])
+
+    def test_index_html_served_with_no_store_cache_headers(self):
+        dist = self.tmp / "dist_test"
+        dist.mkdir(parents=True)
+        (dist / "index.html").write_text("<html><body>boCut</body></html>", encoding="utf-8")
+        app_with_dist = studio_app.create_app(
+            db=self.db,
+            job_manager=self.jobs,
+            web_dist=dist,
+            api_token=self.token,
+            server_port=8765,
+        )
+        client = TestClient(app_with_dist)
+        r = client.get("/")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("no-store", r.headers.get("cache-control", "").lower())
 
     def test_custom_storage_root_from_onboarding_allows_projects_and_open_folder(self):
         custom_root = self.tmp / "drive_e" / "boCut_data"

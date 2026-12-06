@@ -409,10 +409,13 @@ class TestStudioApi(unittest.TestCase):
                 self.assertTrue((bdir / up_name).is_file())
                 self.assertIn(up_name, [b["name"] for b in self.client.get("/api/banners").json()["banners"]])
 
-                with mock.patch("studio.server.app.subprocess.Popen") as m_popen:
+                with mock.patch("core.runtime.os.startfile", create=True) as m_start:
                     open_resp = self.client.post("/api/banners/open-folder")
                     self.assertEqual(open_resp.status_code, 200)
-                    self.assertEqual(m_popen.call_args.args[0][-1], str(bdir))
+                    expected_bdir = os.path.normpath(str(bdir.resolve()))
+                    self.assertEqual(open_resp.json()["opened_path"], expected_bdir)
+                    if sys.platform.startswith("win"):
+                        m_start.assert_called_once_with(expected_bdir)
 
     def test_readable_project_names_folders_and_rename(self):
         from core import paths

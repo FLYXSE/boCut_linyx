@@ -508,6 +508,8 @@ def create_app(
     def _allowed_open_roots() -> list[Path]:
         return [
             runtime.user_data_dir(),
+            runtime.user_data_dir() / "storage",
+            runtime.default_storage_root(),
             paths.STORAGE_ROOT,
             paths.OUTPUT_DIR,
             paths.projects_root_dir(),
@@ -528,25 +530,6 @@ def create_app(
                 continue
         return False
 
-    def _open_in_explorer(target: Path, *, select: bool = False) -> str:
-        norm_path = os.path.normpath(str(target.resolve(strict=False)))
-        if sys.platform.startswith("win"):
-            if select:
-                subprocess.Popen(
-                    ["explorer.exe", f"/select,{norm_path}"],
-                    **runtime.subprocess_hidden_kwargs(),
-                )
-            elif hasattr(os, "startfile"):
-                os.startfile(norm_path)
-            else:
-                subprocess.Popen(
-                    ["explorer.exe", norm_path],
-                    **runtime.subprocess_hidden_kwargs(),
-                )
-        else:
-            subprocess.Popen(["xdg-open", str(target.parent) if select else norm_path])
-        return norm_path
-
     @app.post("/api/projects/{project_id}/open-folder")
     def open_project_folder(project_id: str, req: OpenFolderReq | None = Body(default=None)) -> dict:
         proj = studio_db.get_project(project_id)
@@ -563,18 +546,39 @@ def create_app(
             if not _is_within_roots(cand, roots):
                 raise HTTPException(status_code=403, detail="Доступ к указанному пути запрещён")
 
-        proj_dir = paths.resolve_project_dir(str(proj.get("output_dir") or ""), project_id)
-        if not _is_within_roots(proj_dir, roots):
-            raise HTTPException(status_code=403, detail="Путь проекта вне разрешённых директорий")
+        target: Path | None = None
+        raw_out = str(proj.get("output_dir") or "").strip()
+        if raw_out:
+            proj_dir = paths.resolve_project_dir(raw_out, project_id)
+            if not _is_within_roots(proj_dir, roots):
+                raise HTTPException(status_code=403, detail="Путь проекта вне разрешённых директорий")
+            target = paths.resolve_open_folder_target(proj_dir)
+        else:
+            proj_dir = paths.resolve_project_dir("", project_id)
+            if _is_within_roots(proj_dir, roots):
+                target = paths.resolve_open_folder_target(proj_dir)
 
-        target = paths.resolve_open_folder_target(proj_dir)
+        # Главный fallback для старых проектов: первый существующий mp4_path из таблицы clips
         if target is None:
+            for clip in studio_db.list_clips(project_id):
+                raw_mp4 = str(clip.get("mp4_path") or "").strip()
+                if not raw_mp4:
+                    continue
+                mp4_p = Path(raw_mp4)
+                if not mp4_p.is_absolute():
+                    mp4_p = runtime.user_data_dir() / mp4_p
+                if mp4_p.is_file() and _is_within_roots(mp4_p.parent, roots):
+                    target = mp4_p.parent
+                    break
+
+        if target is None or not target.is_dir():
             raise HTTPException(
                 status_code=404,
                 detail="Папка проекта не найдена на диске (возможно, была перемещена или удалена)",
             )
-        norm_path = _open_in_explorer(target, select=False)
-        return {"ok": True, "folder": norm_path}
+        norm_path = runtime.open_folder_native(target)
+        log.info("Открыта папка проекта %s: %s", project_id, norm_path)
+        return {"ok": True, "folder": norm_path, "opened_path": norm_path}
 
     @app.post("/api/clips/{clip_id}/reveal")
     def reveal_clip_file(clip_id: str) -> dict:
@@ -591,8 +595,8 @@ def create_app(
             raise HTTPException(status_code=403, detail="Путь клипа вне разрешённых директорий")
         if not mp4.is_file():
             raise HTTPException(status_code=404, detail="Файл клипа не найден на диске")
-        norm_path = _open_in_explorer(mp4, select=True)
-        return {"ok": True, "path": norm_path}
+        norm_path = runtime.reveal_file_native(mp4)
+        return {"ok": True, "path": norm_path, "opened_path": norm_path}
 
     @app.get("/api/error-report")
     @app.get("/api/projects/{project_id}/error-report")
@@ -1290,14 +1294,9 @@ def create_app(
     @app.post("/api/banners/open-folder")
     def open_banners_folder() -> dict:
         bdir = paths.primary_banners_dir()
-        if sys.platform.startswith("win"):
-            subprocess.Popen(
-                ["explorer", str(bdir)],
-                **runtime.subprocess_hidden_kwargs(),
-            )
-        else:
-            subprocess.Popen(["xdg-open", str(bdir)])
-        return {"ok": True, "folder": str(bdir)}
+        bdir.mkdir(parents=True, exist_ok=True)
+        norm_path = runtime.open_folder_native(bdir)
+        return {"ok": True, "folder": norm_path, "opened_path": norm_path}
 
     @app.get("/api/assets")
     def list_assets() -> dict:
@@ -1585,7 +1584,23 @@ def create_app(
                 raise HTTPException(status_code=404, detail="API endpoint not found")
             candidate = dist_dir / full_path
             if full_path and candidate.is_file():
+                if candidate.name == "index.html":
+                    return FileResponse(
+                        candidate,
+                        headers={
+                            "Cache-Control": "no-store, no-cache, must-revalidate",
+                            "Pragma": "no-cache",
+                            "Expires": "0",
+                        },
+                    )
                 return FileResponse(candidate)
-            return FileResponse(dist_dir / "index.html")
+            return FileResponse(
+                dist_dir / "index.html",
+                headers={
+                    "Cache-Control": "no-store, no-cache, must-revalidate",
+                    "Pragma": "no-cache",
+                    "Expires": "0",
+                },
+            )
 
     return app

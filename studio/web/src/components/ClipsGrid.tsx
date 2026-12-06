@@ -628,12 +628,12 @@ export const ClipsGrid: React.FC<Props> = ({
                   </button>
                 </div>
               )}
-              {project.output_dir && (
+              {(project.output_dir || clips.length > 0) && (
                 <button
                   type="button"
                   onClick={() => onOpenProjectFolder(project.id)}
                   className="text-[11px] text-slate-400 hover:text-slate-200 inline-flex items-center gap-1 shrink-0"
-                  title={`Открыть папку с клипами: ${project.output_dir}`}
+                  title={project.output_dir ? `Открыть папку с клипами: ${project.output_dir}` : "Открыть папку с клипами"}
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                   Папка

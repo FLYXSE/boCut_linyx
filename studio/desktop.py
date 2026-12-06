@@ -105,24 +105,14 @@ class StudioApi:
         target = Path(path)
         if not target.exists():
             return False
-        norm = os.path.normpath(str(target.resolve(strict=False)))
-        if sys.platform.startswith("win"):
+        try:
             if target.is_dir():
-                if hasattr(os, "startfile"):
-                    os.startfile(norm)
-                else:
-                    subprocess.Popen(
-                        ["explorer.exe", norm],
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    )
+                runtime.open_folder_native(target)
             else:
-                subprocess.Popen(
-                    ["explorer.exe", f"/select,{norm}"],
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-        else:
-            subprocess.Popen(["xdg-open", norm if target.is_dir() else str(target.parent)])
-        return True
+                runtime.reveal_file_native(target)
+            return True
+        except OSError:
+            return False
 
     def open_youtube_login(self) -> dict:
         return launch_youtube_login_process()

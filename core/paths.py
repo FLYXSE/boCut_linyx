@@ -319,22 +319,34 @@ def allocate_project_dir(desired_name: str, base_root: Path | None = None) -> Pa
 
 
 def resolve_project_dir(raw_output_dir: str | None, project_id: str = "") -> Path:
-    """Резолвит путь папки проекта: абсолютный как есть, относительный — от USER_DATA_DIR."""
+    """Резолвит путь папки проекта: абсолютный или относительный (data, data/storage, STORAGE_ROOT, OUTPUT_DIR)."""
     raw = str(raw_output_dir or "").strip()
     if raw:
         p = Path(raw)
-        if not p.is_absolute():
-            return runtime.user_data_dir() / p
-        return p
+        if p.is_absolute():
+            return p
+        candidates = [
+            runtime.user_data_dir() / p,
+            runtime.user_data_dir() / "storage" / p,
+            STORAGE_ROOT / p,
+            OUTPUT_DIR / p,
+        ]
+        for cand in candidates:
+            if cand.exists():
+                return cand
+        return candidates[0]
     pid = str(project_id or "").strip()
     if pid:
-        cand = projects_root_dir() / pid
-        if cand.exists():
-            return cand
-        legacy = OUTPUT_DIR / "studio_projects" / pid
-        if legacy.exists():
-            return legacy
-        return cand
+        candidates = [
+            projects_root_dir() / pid,
+            runtime.user_data_dir() / "projects" / pid,
+            runtime.user_data_dir() / "storage" / "output" / "studio_projects" / pid,
+            OUTPUT_DIR / "studio_projects" / pid,
+        ]
+        for cand in candidates:
+            if cand.exists():
+                return cand
+        return candidates[0]
     return projects_root_dir()
 
 

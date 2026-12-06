@@ -204,6 +204,8 @@ if ($localSource -and ((Resolve-Path $localSource).Path -eq (Resolve-Path $Insta
 } elseif ($localSource) {
     Write-Ok "Локальный источник: $localSource"
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    $oldDist = Join-Path $InstallDir "studio\web\dist"
+    if (Test-Path $oldDist) { Remove-Item $oldDist -Recurse -Force -ErrorAction SilentlyContinue }
     $rc = (Start-Process robocopy -ArgumentList @(
         "`"$localSource`"", "`"$InstallDir`"", "/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NP",
         "/XD", ".git", ".venv", "node_modules", "__pycache__", "data", "logs", "temp", "output",
@@ -225,6 +227,8 @@ if ($localSource -and ((Resolve-Path $localSource).Path -eq (Resolve-Path $Insta
     $inner = Get-ChildItem -Path $tmpExtract -Directory | Select-Object -First 1
     if (-not $inner) { Fail "Архив пуст" }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    $oldDist = Join-Path $InstallDir "studio\web\dist"
+    if (Test-Path $oldDist) { Remove-Item $oldDist -Recurse -Force -ErrorAction SilentlyContinue }
     $rc = (Start-Process robocopy -ArgumentList @(
         "`"$($inner.FullName)`"", "`"$InstallDir`"", "/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NP",
         "/XD", ".venv", "data", "bin",

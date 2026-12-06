@@ -128,6 +128,62 @@ def cv2_video_capture_unicode(source: Path | str):
     return cv2.VideoCapture(src)
 
 
+def open_folder_native(folder: Path | str) -> str:
+    """Открывает существующую папку в Проводнике строго через os.startfile (без explorer /select)."""
+    target = Path(folder).resolve(strict=False)
+    if not target.is_dir():
+        raise FileNotFoundError(f"Папка не найдена: {target}")
+    norm_path = os.path.normpath(str(target))
+    if sys.platform.startswith("win"):
+        os.startfile(norm_path)
+    else:
+        subprocess.Popen(["xdg-open", norm_path])
+    return norm_path
+
+
+def reveal_file_native(file_path: Path | str) -> str:
+    """Выделяет файл в Проводнике через Win32 SHOpenFolderAndSelectItems (устойчиво к пробелам и кириллице)."""
+    target = Path(file_path).resolve(strict=False)
+    if target.is_dir():
+        return open_folder_native(target)
+    if not target.exists():
+        raise FileNotFoundError(f"Файл не найден: {target}")
+    norm_path = os.path.normpath(str(target))
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+
+            ole32 = ctypes.windll.ole32
+            shell32 = ctypes.windll.shell32
+            shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
+            shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+            shell32.SHOpenFolderAndSelectItems.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_uint,
+                ctypes.c_void_p,
+                ctypes.c_ulong,
+            ]
+            shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
+            shell32.ILFree.argtypes = [ctypes.c_void_p]
+            shell32.ILFree.restype = None
+
+            ole32.CoInitialize(None)
+            pidl = shell32.ILCreateFromPathW(norm_path)
+            if pidl:
+                try:
+                    hr = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
+                    if hr == 0:
+                        return norm_path
+                finally:
+                    shell32.ILFree(pidl)
+        except Exception:
+            pass
+        os.startfile(os.path.normpath(str(target.parent)))
+    else:
+        subprocess.Popen(["xdg-open", str(target.parent)])
+    return norm_path
+
+
 def ensure_stdio() -> None:
     """Подменяет None-потоки stdout/stderr при запуске GUI-приложения без консоли."""
     os.environ.setdefault("PYTHONUTF8", "1")
