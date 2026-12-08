@@ -39,6 +39,10 @@ dependencies = [
     "pythonnet>=3.0.0; sys_platform == 'win32'",
     "clr_loader>=0.2.0; sys_platform == 'win32'",
     "pywin32-ctypes>=0.2.0; sys_platform == 'win32'",
+    # Linux: окно pywebview. WebKitGTK в venv не поставить (PyGObject без wheel),
+    # поэтому основной бэкенд — Qt WebEngine из PyPI, GTK остаётся опцией системы.
+    "PyQt6>=6.6.0; sys_platform == 'linux'",
+    "PyQt6-WebEngine>=6.6.0; sys_platform == 'linux'",
 ]
 
 [project.urls]
