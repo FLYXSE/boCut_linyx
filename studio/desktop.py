@@ -536,6 +536,43 @@ def _run_selftest() -> dict:
     return res
 
 
+def _detect_gui_backend() -> str:
+    """Выбирает backend pywebview для текущей ОС.
+
+    Windows остаётся на WebView2 (edgechromium). На Linux PyGObject обычно нет
+    в venv, поэтому основным идёт Qt WebEngine, GTK — если gi установлен в системе,
+    иначе серверный режим без окна.
+    """
+    if sys.platform == "win32":
+        return "edgechromium"
+    override = (os.environ.get("BOCUT_GUI_BACKEND") or "").strip().lower()
+    if override:
+        return override
+    try:
+        import PyQt6.QtWebEngineWidgets  # noqa: F401
+
+        return "qt"
+    except Exception:
+        pass
+    try:
+        import gi  # noqa: F401
+
+        return "gtk"
+    except Exception:
+        return "none"
+
+
+def _pump_until_interrupt(port: int, api_token: str) -> None:
+    """Держит процесс живым в серверном режиме, пока не придёт Ctrl+C/SIGTERM."""
+    print(f"boCut Studio API: http://127.0.0.1:{port}/#token={api_token}", flush=True)
+    print("Ctrl+C — остановить.", flush=True)
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        pass
+
+
 def _run_doctor() -> int:
     """bocut doctor: статус cv2/ffmpeg/yt-dlp/faster_whisper/сети в терминале."""
     print("boCut Studio — диагностика (doctor)")
@@ -645,6 +682,8 @@ def main() -> None:
         return
 
     log_path = _setup_logging()
+    server_only = "--server" in sys.argv[1:]
+    browser_mode = "--browser" in sys.argv[1:]
     try:
         runtime.ensure_user_data_ready()
         if not _has_webview2_runtime():
@@ -670,7 +709,6 @@ def main() -> None:
         _configure_webview2_env(software_render=software_render)
 
         import uvicorn
-        import webview
 
         from studio.server.app import create_app
 
@@ -717,6 +755,28 @@ def main() -> None:
         base_url = dev_url or f"http://127.0.0.1:{port}/"
         base_clean = base_url.split("#", 1)[0]
         target_url = f"{base_clean}#token={api_token}"
+
+        # Серверный режим: без окна, только API (отладка, проверка /api/health).
+        if server_only:
+            _pump_until_interrupt(port, api_token)
+            return
+
+        webview_backend = _detect_gui_backend()
+        if webview_backend == "none" or browser_mode:
+            import webbrowser
+
+            reason = (
+                "запрошен --browser" if browser_mode
+                else "нет ни PyQt6-WebEngine, ни PyGObject для окна"
+            )
+            logging.getLogger("studio").warning("Оконный режим выключен (%s) — открываю браузер", reason)
+            print(f"[!] Оконный режим недоступен: {reason}", flush=True)
+            webbrowser.open(target_url)
+            _pump_until_interrupt(port, api_token)
+            return
+
+        import webview
+
         js_api = StudioApi()
         icon = runtime.icon_path()
 
@@ -746,8 +806,12 @@ def main() -> None:
         except Exception:
             boot_marker.unlink(missing_ok=True)
 
+        start_kwargs: dict = {"icon": str(icon) if icon.is_file() else None}
+        if sys.platform != "win32":
+            # pywebview на Linux/Windows принимает backend первым позиционным/именованным.
+            start_kwargs["gui"] = webview_backend
         try:
-            webview.start(icon=str(icon) if icon.is_file() else None)
+            webview.start(**start_kwargs)
         finally:
             server.should_exit = True
             bot_proc = getattr(fastapi_app.state, "bot_proc", None)

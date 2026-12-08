@@ -130,8 +130,29 @@ def _detect_cpu() -> tuple[str, int, int]:
         except Exception:
             pass
     if not cpu_name:
+        # На Linux platform.processor() часто отдаёт "x86_64" — берём модель из /proc/cpuinfo.
+        cpu_name = _linux_cpu_name()
+    if not cpu_name:
         cpu_name = platform.processor() or platform.machine() or "CPU"
     return cpu_name, physical, logical
+
+
+def _linux_cpu_name() -> str:
+    """Модель процессора из /proc/cpuinfo (Linux) или пустая строка."""
+    try:
+        with open("/proc/cpuinfo", "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.lower().startswith("model name"):
+                    _, _, value = line.partition(":")
+                    return " ".join(value.split())
+                if line.lower().startswith(("hardware", "cpu model")):
+                    _, _, value = line.partition(":")
+                    name = " ".join(value.split())
+                    if name:
+                        return name
+    except OSError:
+        pass
+    return ""
 
 
 def _detect_ram() -> tuple[float, float]:
