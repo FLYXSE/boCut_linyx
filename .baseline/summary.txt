@@ -1,0 +1,14 @@
+
+../../.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/shutil.py:1471: AttributeError
+=========================== short test summary info ============================
+FAILED tests/test_frozen_paths.py::TestFrozenPaths::test_bundle_dir_uses_meipass_when_frozen
+FAILED tests/test_frozen_paths.py::TestFrozenPaths::test_frozen_user_data_dir_handles_cyrillic_localappdata
+FAILED tests/test_llm_providers.py::TestLocalFallbackWithoutLlm::test_mode_ai_with_empty_env_uses_local_algorithm_without_http
+FAILED tests/test_release_prep.py::TestSubprocessNoConsole::test_subprocess_hidden_kwargs_windows_flags
+FAILED tests/test_release_prep.py::TestSubprocessNoConsole::test_youtube_login_subprocess_shows_gui_without_console
+FAILED tests/test_storage_and_open_folder.py::TestStorageLayoutAndOpenFolder::test_custom_storage_root_from_onboarding_allows_projects_and_open_folder
+FAILED tests/test_storage_and_open_folder.py::TestStorageLayoutAndOpenFolder::test_open_folder_opens_project_clips_with_normalized_windows_path
+FAILED tests/test_storage_paths.py::TestStorageStructure::test_unavailable_drive_raises_clear_error
+FAILED tests/test_v119_regressions.py::TestV119Regressions::test_frozen_finds_bundled_ytdlp_and_falls_back_to_python_ytdlp
+FAILED tests/test_ytdlp_opts.py::TestYoutubeBypassAndCookies::test_dpapi_fallback_hitting_bot_check_raises_russian_login_hint_without_chrome_bypass
+10 failed, 311 passed, 2 skipped in 757.56s (0:12:37)

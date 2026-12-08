@@ -1,0 +1,96 @@
+........................................................................ [ 22%]
+F.F............F..............FF........................................ [ 44%]
+........................................................................ [ 66%]
+......s.....F......F....F.................................s............. [ 89%]
+.......F.......................F...                                      [100%]
+=================================== FAILURES ===================================
+___________ TestFrozenPaths.test_bundle_dir_uses_meipass_when_frozen ___________
+tests/test_frozen_paths.py:30: in test_bundle_dir_uses_meipass_when_frozen
+    self.assertEqual(Path(runtime.find_ffmpeg()), fake_ffmpeg.resolve())
+E   AssertionError: PosixPath('/usr/sbin/ffmpeg') != PosixPath('/tmp/tmp2fqmiujd/_internal/bin/ffmpeg.exe')
+___ TestFrozenPaths.test_frozen_user_data_dir_handles_cyrillic_localappdata ____
+tests/test_frozen_paths.py:44: in test_frozen_user_data_dir_handles_cyrillic_localappdata
+    self.assertEqual(ud, Path(r"C:\Users\Public\boCut\data"))
+E   AssertionError: PosixPath('C:\\Users\\Public/boCut/data') != PosixPath('C:\\Users\\Public\\boCut\\data')
+_ TestLocalFallbackWithoutLlm.test_mode_ai_with_empty_env_uses_local_algorithm_without_http _
+tests/test_llm_providers.py:72: in test_mode_ai_with_empty_env_uses_local_algorithm_without_http
+    m_local.assert_called_once()
+../../.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/unittest/mock.py:928: in assert_called_once
+    raise AssertionError(msg)
+E   AssertionError: Expected 'find_local' to have been called once. Called 0 times.
+_____ TestSubprocessNoConsole.test_subprocess_hidden_kwargs_windows_flags ______
+tests/test_release_prep.py:107: in test_subprocess_hidden_kwargs_windows_flags
+    kw_norm = runtime.subprocess_hidden_kwargs(below_normal=False)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+core/runtime.py:221: in subprocess_hidden_kwargs
+    si = subprocess.STARTUPINFO()
+         ^^^^^^^^^^^^^^^^^^^^^^
+E   AttributeError: module 'subprocess' has no attribute 'STARTUPINFO'
+_ TestSubprocessNoConsole.test_youtube_login_subprocess_shows_gui_without_console _
+tests/test_release_prep.py:159: in test_youtube_login_subprocess_shows_gui_without_console
+    kw = desktop_mod._youtube_login_subprocess_kwargs()
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+studio/desktop.py:351: in _youtube_login_subprocess_kwargs
+    si = subprocess.STARTUPINFO()
+         ^^^^^^^^^^^^^^^^^^^^^^
+E   AttributeError: module 'subprocess' has no attribute 'STARTUPINFO'
+_ TestStorageLayoutAndOpenFolder.test_custom_storage_root_from_onboarding_allows_projects_and_open_folder _
+tests/test_storage_and_open_folder.py:269: in test_custom_storage_root_from_onboarding_allows_projects_and_open_folder
+    self.assertEqual(r_rev.status_code, 200, r_rev.text)
+E   AssertionError: 500 != 200 : {"detail":"Не удалось открыть файл в папке: module 'os' has no attribute 'startfile'"}
+------------------------------ Captured log call -------------------------------
+ERROR    studio.app:app.py:773 reveal: ошибка открытия /tmp/tmpv2takwm5/drive_e/boCut_data/projects/Custom Drive Proj/clips/clip_001.mp4 для clip_id=195390f1c96c_000
+Traceback (most recent call last):
+  File "/home/flyxse/code/boCut_linyx/studio/server/app.py", line 771, in reveal_clip_file
+    norm_path = runtime.reveal_file_native(mp4)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/flyxse/code/boCut_linyx/core/runtime.py", line 198, in reveal_file_native
+    open_folder_native(target.parent)
+  File "/home/flyxse/code/boCut_linyx/core/runtime.py", line 142, in open_folder_native
+    os.startfile(norm_path)
+    ^^^^^^^^^^^^
+AttributeError: module 'os' has no attribute 'startfile'
+_ TestStorageLayoutAndOpenFolder.test_open_folder_opens_project_clips_with_normalized_windows_path _
+tests/test_storage_and_open_folder.py:96: in test_open_folder_opens_project_clips_with_normalized_windows_path
+    self.assertNotIn("/", body["folder"])
+E   AssertionError: '/' unexpectedly found in '/tmp/tmpx69qhw_6/data/projects/My Highlight/clips'
+________ TestStorageStructure.test_unavailable_drive_raises_clear_error ________
+tests/test_storage_paths.py:59: in test_unavailable_drive_raises_clear_error
+    with self.assertRaises(paths.StorageError) as ctx:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: StorageError not raised
+_ TestV119Regressions.test_frozen_finds_bundled_ytdlp_and_falls_back_to_python_ytdlp _
+tests/test_v119_regressions.py:31: in test_frozen_finds_bundled_ytdlp_and_falls_back_to_python_ytdlp
+    self.assertEqual(Path(runtime.find_ytdlp()), bundled_ytdlp.resolve())
+E   AssertionError: PosixPath('/home/flyxse/code/boCut_linyx/.venv/bin/yt-dlp') != PosixPath('/tmp/tmped_vqyya/_internal/bin/yt-dlp.exe')
+_ TestYoutubeBypassAndCookies.test_dpapi_fallback_hitting_bot_check_raises_russian_login_hint_without_chrome_bypass _
+tests/test_ytdlp_opts.py:377: in test_dpapi_fallback_hitting_bot_check_raises_russian_login_hint_without_chrome_bypass
+    downloader.download_video("https://www.youtube.com/watch?v=bot456", tmp_dir, tmp_dir)
+core/downloader.py:855: in download_video
+    probe_str = str(probe_bin) if probe_bin.is_file() else runtime.find_ffprobe()
+                                                           ^^^^^^^^^^^^^^^^^^^^^^
+core/runtime.py:504: in find_ffprobe
+    return find_binary("ffprobe")
+           ^^^^^^^^^^^^^^^^^^^^^^
+core/runtime.py:496: in find_binary
+    return shutil.which(name)
+           ^^^^^^^^^^^^^^^^^^
+../../.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/shutil.py:1517: in which
+    if sys.platform == "win32" and _win_path_needs_curdir(cmd, mode):
+                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/shutil.py:1471: in _win_path_needs_curdir
+    return (not (mode & os.X_OK)) or _winapi.NeedCurrentDirectoryForExePath(
+                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AttributeError: 'NoneType' object has no attribute 'NeedCurrentDirectoryForExePath'
+=========================== short test summary info ============================
+FAILED tests/test_frozen_paths.py::TestFrozenPaths::test_bundle_dir_uses_meipass_when_frozen
+FAILED tests/test_frozen_paths.py::TestFrozenPaths::test_frozen_user_data_dir_handles_cyrillic_localappdata
+FAILED tests/test_llm_providers.py::TestLocalFallbackWithoutLlm::test_mode_ai_with_empty_env_uses_local_algorithm_without_http
+FAILED tests/test_release_prep.py::TestSubprocessNoConsole::test_subprocess_hidden_kwargs_windows_flags
+FAILED tests/test_release_prep.py::TestSubprocessNoConsole::test_youtube_login_subprocess_shows_gui_without_console
+FAILED tests/test_storage_and_open_folder.py::TestStorageLayoutAndOpenFolder::test_custom_storage_root_from_onboarding_allows_projects_and_open_folder
+FAILED tests/test_storage_and_open_folder.py::TestStorageLayoutAndOpenFolder::test_open_folder_opens_project_clips_with_normalized_windows_path
+FAILED tests/test_storage_paths.py::TestStorageStructure::test_unavailable_drive_raises_clear_error
+FAILED tests/test_v119_regressions.py::TestV119Regressions::test_frozen_finds_bundled_ytdlp_and_falls_back_to_python_ytdlp
+FAILED tests/test_ytdlp_opts.py::TestYoutubeBypassAndCookies::test_dpapi_fallback_hitting_bot_check_raises_russian_login_hint_without_chrome_bypass
+10 failed, 311 passed, 2 skipped in 362.94s (0:06:02)
