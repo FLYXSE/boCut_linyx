@@ -153,6 +153,32 @@ cd studio/web; npm install; npx tsc --noEmit; npm run build   # фронтенд
 
 Собранный `studio/web/dist/` хранится в репозитории, чтобы пользователи ставили boCut **без Node.js**. Аудит открытой публикации: `uv run python scripts/audit_public_export.py`.
 
+### Linux (Wayland / Hyprland)
+
+Порт в работе, ветка `linux-port`. Окно — pywebview через Qt WebEngine
+(PyGObject без wheel не ставится в venv; WebKitGTK остаётся опциональным).
+
+```bash
+git clone https://github.com/FLYXSE/boCut_linyx.git
+cd boCut_linyx
+./scripts/setup_linux.sh --check   # диагностика: ffmpeg, GPU, Wayland, webkit
+./scripts/setup_linux.sh           # venv 3.12 + зависимости + проверка импортов
+```
+
+Запуск:
+
+```bash
+./scripts/run_linux.sh            # окно приложения
+./scripts/run_linux.sh --browser  # аварийный режим: сервер + системный браузер
+./scripts/run_linux.sh --server   # только API без окна (отладка)
+./scripts/run_linux.sh --doctor   # диагностика приложения
+```
+
+Что нужно в системе: `ffmpeg`/`ffprobe` (`sudo pacman -S ffmpeg` или
+`sudo apt install ffmpeg`), `xdg-open`. Ставить через pacman/apt нужно именно
+ffmpeg — NVENC/VAAPI/QSV зависят от того, как собран бинарь.
+
+
 ---
 
 ## Лицензия
